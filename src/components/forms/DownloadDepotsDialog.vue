@@ -9,6 +9,8 @@ import DownloadDialogFooter from '@/components/forms/DownloadDialogFooter.vue'
 import DownloadInstallDirectorySection from '@/components/forms/DownloadInstallDirectorySection.vue'
 import DownloadResourcePlan from '@/components/forms/DownloadResourcePlan.vue'
 import { useOperationStore } from '@/stores/operation'
+import type { GameBuild } from '@/types/build-history'
+import { validateHistoricalDraft } from '@/utils/historical-targets'
 import type {
   AppDetails,
   ApplicationOperationPreview,
@@ -29,6 +31,7 @@ const props = withDefaults(
     selectedDepotIds: number[]
     customManifestTargets: ReadonlyMap<number, string>
     priority?: boolean
+    historicalBuild?: GameBuild
   }>(),
   { priority: false },
 )
@@ -87,6 +90,22 @@ const manifestTargets = computed(() =>
       : [],
   ),
 )
+const historicalError = computed(() => {
+  try {
+    validateHistoricalDraft(
+      props.app,
+      props.selectedDepotIds,
+      manifestTargets.value,
+      props.historicalBuild,
+    )
+    return ''
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+})
+const displayedPreviewError = computed(
+  () => historicalError.value || previewError.value,
+)
 const isFirstInstall = computed(() => props.app.installedDepotIds.length === 0)
 const confirmationLabel = computed(() => {
   if (isFirstInstall.value) return 'Install'
@@ -100,6 +119,7 @@ const currentPreviewKey = computed(() =>
     manifestTargets: [...manifestTargets.value].sort(
       (left, right) => left.depotId - right.depotId,
     ),
+    historicalBuild: props.historicalBuild,
   }),
 )
 const hasPlannedChanges = computed(() => {
@@ -118,7 +138,7 @@ const canStart = computed(
     acceptedPreviewKey.value === currentPreviewKey.value &&
     hasPlannedChanges.value &&
     !previewLoading.value &&
-    !previewError.value &&
+    !displayedPreviewError.value &&
     (!isFirstInstall.value || props.selectedDepotIds.length > 0) &&
     !operation.isAppInDownloads(props.app.appId) &&
     !starting.value,
@@ -144,7 +164,7 @@ watch(
 )
 
 watch(
-  [() => props.open, () => props.selectedDepotIds, manifestTargets],
+  [() => props.open, currentPreviewKey, historicalError],
   ([open]) => {
     if (!open) return
     if (
@@ -169,17 +189,35 @@ async function requestPreview() {
   acceptedPreviewKey.value = ''
   previewError.value = ''
   try {
+    validateHistoricalDraft(
+      props.app,
+      desiredDepotIds,
+      requestedManifestTargets,
+      props.historicalBuild,
+    )
     const result = await previewApplicationOperation({
       appId: props.app.appId,
       desiredDepotIds,
       manifestTargets: requestedManifestTargets,
     })
     if (request === previewRequest && requestKey === currentPreviewKey.value) {
+      validateHistoricalDraft(
+        props.app,
+        desiredDepotIds,
+        requestedManifestTargets,
+        props.historicalBuild,
+      )
       const fullyOverridden = new Set(
         result.overlaps
           .filter(({ complete }) => complete)
           .map(({ depotId }) => depotId),
       )
+      // With overlapping historical depots, current ordering cannot prove the
+      // historical file winner. Never prune or guess an ordering for a rollback.
+      if (props.historicalBuild && result.overlaps.length)
+        throw new Error(
+          'Overlapping historical depots have unsupported ordering. Correct the selection before using this build.',
+        )
       if (fullyOverridden.size) {
         // The corrected selection immediately triggers its own preview request.
         emit(
@@ -230,6 +268,12 @@ async function submit() {
   if (!canStart.value) return
   starting.value = true
   try {
+    validateHistoricalDraft(
+      props.app,
+      props.selectedDepotIds,
+      manifestTargets.value,
+      props.historicalBuild,
+    )
     if (isFirstInstall.value) {
       await operation.install({
         appId: props.app.appId,
@@ -267,6 +311,9 @@ async function submit() {
       </DialogHeader>
 
       <div class="min-w-0 space-y-6 overflow-y-auto px-5 py-5 sm:px-6">
+        <p v-if="historicalBuild" class="text-muted-foreground text-sm">
+          Build {{ historicalBuild.buildId }}
+        </p>
         <DownloadInstallDirectorySection
           :install-path="app.installPath"
           :selected-path="displayedPath"
@@ -290,7 +337,7 @@ async function submit() {
         />
 
         <DownloadDialogErrors
-          :preview-error="previewError"
+          :preview-error="displayedPreviewError"
           :start-error="startError"
           @retry="requestPreview"
         />

@@ -1,0 +1,69 @@
+import { useMutation, useQuery, useQueryCache } from '@pinia/colada'
+import { ref, watch } from 'vue'
+import {
+  getBuildHistory,
+  importBuildHistory,
+  refreshBuildHistory,
+} from '@/api/build-history'
+
+export function useBuildHistory(appId: () => number) {
+  const cache = useQueryCache()
+  const key = (id: number) => ['build-history', id] as const
+  const history = useQuery(() => ({
+    key: key(appId()),
+    query: () => getBuildHistory(appId()),
+    enabled: appId() > 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  }))
+  const error = ref('')
+  const refresh = useMutation({
+    mutation: refreshBuildHistory,
+    onSuccess: (_, id) =>
+      cache.invalidateQueries({ key: key(id), exact: true }),
+  })
+  const importHtml = useMutation({
+    mutation: importBuildHistory,
+    onSuccess: (builds, id) =>
+      builds === null
+        ? undefined
+        : cache.invalidateQueries({ key: key(id), exact: true }),
+  })
+  const visited = new Set<number>()
+
+  async function runImport() {
+    const id = appId()
+    error.value = ''
+    try {
+      await importHtml.mutateAsync(id)
+    } catch (cause) {
+      if (appId() === id)
+        error.value = cause instanceof Error ? cause.message : String(cause)
+    }
+  }
+  async function runRefresh() {
+    const id = appId()
+    error.value = ''
+    try {
+      await refresh.mutateAsync(id)
+    } catch (cause) {
+      if (appId() === id)
+        error.value = cause instanceof Error ? cause.message : String(cause)
+    }
+  }
+  watch(
+    () => [appId(), history.data.value] as const,
+    ([id, builds]) => {
+      if (builds && !visited.has(id)) {
+        visited.add(id)
+        void runRefresh()
+      }
+    },
+    { immediate: true },
+  )
+  watch(appId, () => {
+    error.value = ''
+  })
+  return { history, refresh, importHtml, error, runImport, runRefresh }
+}

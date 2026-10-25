@@ -7,6 +7,7 @@ import {
 } from './schemas.ts'
 import { AVAILABLE_UPDATE_BATCH_SIZE } from './available-updates.ts'
 import { downloadHistorySchema } from './download-history.ts'
+import { buildHistorySchema } from './build-history.ts'
 import {
   coldClientConfigurationWarnings,
   coldClientDependencyIdSchema,
@@ -344,6 +345,7 @@ const summaryFields = {
 }
 const depotBaseFields = {
   depotId: steamIdSchema,
+  metadataSource: z.enum(['public', 'installed']).optional(),
   mountIndex: z.number().int().nonnegative(),
   ownerAppId: steamIdSchema,
   ownerAppName: z.string().nullable(),
@@ -473,6 +475,9 @@ const acquiredManifestSchema = strict({
 })
 
 const rpcRequestSchemas = {
+  getBuildHistory: idRequestSchema,
+  refreshBuildHistory: idRequestSchema,
+  importBuildHistory: idRequestSchema,
   getAppSummary: idRequestSchema,
   getAppDetails: idRequestSchema,
   getAppDetailsBatch: strict({
@@ -568,6 +573,9 @@ const rpcRequestSchemas = {
 }
 
 export const rpcResponseSchemas = {
+  getBuildHistory: buildHistorySchema,
+  refreshBuildHistory: buildHistorySchema,
+  importBuildHistory: buildHistorySchema.nullable(),
   getAppSummary: appSummarySchema,
   getAppDetails: appDetailsSchema,
   getAppDetailsBatch: z.array(appDetailsSchema),

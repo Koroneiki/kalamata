@@ -209,11 +209,15 @@ async function normalizePublicAppDepot(
   installed: InstallRow | undefined,
   database: KalamataDatabase,
 ): Promise<AppDepot> {
-  const { group, ...depotFields } = depot
+  const { group, ...publicFields } = depot
+  const depotFields = {
+    ...publicFields,
+    metadataSource: 'public' as const,
+    installedManifestId: installed?.installedManifestId ?? null,
+  }
   if (!isEligibleGroup(group)) {
     return {
       ...depotFields,
-      installedManifestId: null,
       pinned: false,
       group,
       eligible: false,
@@ -229,7 +233,6 @@ async function normalizePublicAppDepot(
   const installStatus = getInstallStatus(installed, depot.manifestId)
   return {
     ...depotFields,
-    installedManifestId: installed?.installedManifestId ?? null,
     pinned: installed?.pinned ?? false,
     group,
     eligible: true,
@@ -264,6 +267,7 @@ async function normalizeHiddenInstall(
   const ownerAppId = installed.ownerAppId ?? productAppId
   return {
     depotId: installed.depotId,
+    metadataSource: 'installed',
     mountIndex: installed.mountIndex,
     ownerAppId,
     ownerAppName: null,

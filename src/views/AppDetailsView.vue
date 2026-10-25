@@ -19,6 +19,10 @@ import AppDetailsActionBar from '@/components/shared/AppDetailsActionBar.vue'
 import AppDetailsHeader from '@/components/shared/AppDetailsHeader.vue'
 import AppDetailsQueryState from '@/components/shared/AppDetailsQueryState.vue'
 import DepotAccordion from '@/components/shared/DepotAccordion.vue'
+import BuildHistorySection from '@/components/shared/BuildHistorySection.vue'
+import { useHistoricalBuild } from '@/composables/use-historical-build'
+import { useBuildHistory } from '@/composables/use-build-history'
+import { historicalDepotSupported } from '@/utils/historical-targets'
 import { Button } from '@/components/ui/button'
 import {
   appQueryKeys,
@@ -89,6 +93,7 @@ const {
   isPending: coldClientStatusPending,
 } = useColdClientStatusQuery(appId)
 const validAppId = computed(() => parsedAppId.value.success)
+const buildHistory = useBuildHistory(() => appId.value)
 
 const { data, error, isPending, refetch } = useQuery(() => ({
   ...appDetailsQuery(appId.value),
@@ -253,6 +258,23 @@ const visibleDepots = computed(() => {
       )
     : depots
 })
+// History can provide a usable target even when the current manifest is missing.
+// Only selection gets this override; current-install readiness stays unchanged.
+const selectionDepots = computed(() =>
+  visibleDepots.value.map((depot) =>
+    depot.eligible &&
+    !depot.selectable &&
+    buildHistory.history.data.value?.some((build) =>
+      build.configuration?.depots.some(
+        (historical) =>
+          historical.depotId === depot.depotId &&
+          historicalDepotSupported(appId.value, depot, historical),
+      ),
+    )
+      ? { ...depot, selectable: true }
+      : depot,
+  ),
+)
 const automaticResourceAcquisition = computed(
   () => data.value?.inLibrary && settings.value?.automaticManifestAcquisition,
 )
@@ -324,6 +346,14 @@ const primaryActionLabel = computed(() => {
     : 'Installed'
 })
 const operationBusy = computed(() => operation.isAppInDownloads(appId.value))
+const historicalBuild = useHistoricalBuild({
+  app: () => data.value,
+  selectedDepotIds: () => selectedDepotIds.value,
+  busy: () => operationBusy.value,
+  confirm: () => {
+    dialogOpen.value = true
+  },
+})
 const repairRequiredForApp = computed(() =>
   operation.isRepairRequired(appId.value),
 )
@@ -355,7 +385,12 @@ const hasGameSettings = computed(
   () => hasLocalInstallationActions.value || hasColdClient.value,
 )
 const canOpenDownload = computed(() => {
-  if (!data.value?.inLibrary || operationBusy.value) return false
+  if (
+    !data.value?.inLibrary ||
+    operationBusy.value ||
+    historicalBuild.acquiring.value
+  )
+    return false
   if (!data.value.installPath)
     return selectedDepotIds.value.some(
       (depotId) =>
@@ -653,10 +688,12 @@ async function browseLocalFiles() {
           </p>
 
           <DepotAccordion
-            :depots="visibleDepots"
+            :depots="selectionDepots"
             :selected-depot-ids="selectedDepotIds"
             :read-only="!data.inLibrary"
-            :selection-pending="operationBusy"
+            :selection-pending="
+              operationBusy || historicalBuild.acquiring.value
+            "
             :acquiring-depot-ids="acquiringDepotIds"
             :automatic-resource-acquisition="automaticResourceAcquisition"
             :custom-manifest-targets="customManifestTargets"
@@ -671,6 +708,15 @@ async function browseLocalFiles() {
           >
             {{ manifestError }}
           </p>
+          <BuildHistorySection
+            :key="appId"
+            :app="data"
+            :state="buildHistory"
+            :can-use="data.inLibrary && !operationBusy"
+            :acquiring-build-id="historicalBuild.acquiringBuildId.value"
+            :install-error="historicalBuild.error.value"
+            @use-build="historicalBuild.useBuild"
+          />
         </section>
 
         <template v-if="data.inLibrary">
@@ -679,6 +725,7 @@ async function browseLocalFiles() {
             :app="{ ...data, depots: visibleDepots }"
             :selected-depot-ids="selectedDepotIds"
             :custom-manifest-targets="customManifestTargets"
+            :historical-build="depotDrafts.get(appId)?.historicalBuild"
             @update:open="setDownloadDialogOpen"
             @update:selected-depot-ids="correctSelectedDepots"
             @download-started="focusDownloadQueue"

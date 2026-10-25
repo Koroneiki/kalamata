@@ -7,6 +7,8 @@ import Electrobun, {
 
 import { SteamService } from '../backend/index.ts'
 import { AppService } from '../backend/apps/app-service.ts'
+import { BuildHistoryService } from '../backend/apps/build-history/service.ts'
+import { readBuildHistorySelection } from './import-build-history.ts'
 import {
   ColdClientDependencyService,
   automaticCheckIntervalMs,
@@ -96,6 +98,7 @@ void steam.initializeDepotKeyCache(database).catch((error) => {
   })
 })
 const appService = new AppService(steam, database)
+const buildHistory = new BuildHistoryService(Utils.paths.userData)
 const installDirectory = new InstallDirectoryService(
   Utils.paths.userData,
   steam,
@@ -209,6 +212,24 @@ const applicationUpdate = new ApplicationUpdatePreparer(
 const rpc = BrowserView.defineRPC<AppRpc>({
   handlers: {
     requests: validatedRpcHandlers({
+      getBuildHistory({ appId }) {
+        return buildHistory.list(appId)
+      },
+      refreshBuildHistory({ appId }) {
+        return buildHistory.refresh(appId)
+      },
+      async importBuildHistory({ appId }) {
+        const html = await readBuildHistorySelection(() =>
+          Utils.openFileDialog({
+            startingFolder: '',
+            allowedFileTypes: 'html,htm',
+            canChooseFiles: true,
+            canChooseDirectory: false,
+            allowsMultipleSelection: false,
+          }),
+        )
+        return html === null ? null : buildHistory.importHtml(appId, html)
+      },
       async getAppSummary({ appId }) {
         return appService.getAppSummary(appId)
       },

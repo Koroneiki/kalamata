@@ -46,6 +46,8 @@ export type DepotGroup =
 
 interface AppDepotBase {
   depotId: number
+  // Installed-only metadata cannot establish safe historical ownership/order.
+  metadataSource?: 'public' | 'installed'
   mountIndex: number
   ownerAppId: number
   ownerAppName: string | null
