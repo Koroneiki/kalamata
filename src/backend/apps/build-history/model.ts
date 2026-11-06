@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import { gameBuildSchema } from '../../../types/build-history.ts'
+import {
+  gameBuildSchema,
+  historicalDepotSchema,
+} from '../../../types/build-history.ts'
 import { manifestIdSchema, steamIdSchema } from '../../../types/schemas.ts'
 
 const changeOperationSchema = z.strictObject({
@@ -29,6 +32,14 @@ const historyChangeSchema = z.strictObject({
   operations: z.array(changeOperationSchema),
 })
 
+const historyAnchorSchema = z.strictObject({
+  changeId: manifestIdSchema,
+  buildId: manifestIdSchema,
+  depots: z.array(
+    historicalDepotSchema.extend({ manifestId: manifestIdSchema.nullable() }),
+  ),
+})
+
 export const historyFileSchema = z.strictObject({
   version: z.literal(1),
   appId: steamIdSchema,
@@ -36,8 +47,11 @@ export const historyFileSchema = z.strictObject({
   // Each saved page supplies an ordered, continuous slice, not a numeric range.
   slices: z.array(z.array(manifestIdSchema).min(1)),
   builds: z.array(gameBuildSchema),
+  // Optional for files written before snapshot-assisted reconstruction.
+  anchors: z.array(historyAnchorSchema).default([]),
 })
 
 export type HistoryOperation = z.infer<typeof changeOperationSchema>
 export type HistoryChange = z.infer<typeof historyChangeSchema>
 export type HistoryFile = z.infer<typeof historyFileSchema>
+export type HistoryAnchor = z.infer<typeof historyAnchorSchema>

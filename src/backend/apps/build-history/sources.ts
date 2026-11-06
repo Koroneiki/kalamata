@@ -1,10 +1,12 @@
-import { load } from 'cheerio/slim'
+import { load, type CheerioAPI } from 'cheerio/slim'
 import type { GameBuild } from '../../../types/build-history.ts'
 import {
   manifestIdSchema,
   steamIdStringSchema,
 } from '../../../types/schemas.ts'
 import type { HistoryChange, HistoryOperation } from './model.ts'
+
+type RawHistoryOperation = Omit<HistoryOperation, 'key'> & { key: string }
 
 const supportedKeys = [
   'gid',
@@ -17,15 +19,17 @@ const supportedKeys = [
 ] as const
 const ignoredKeys = new Set([
   'size',
+  'maxsize',
   'download',
   'name',
   'timeupdated',
   'timebuildupdated',
   'description',
   'privatebranches',
+  'baselanguages',
 ])
 
-export function parseHistoryHtml(appId: number, html: string): HistoryChange[] {
+export function parseHistoryHtml(appId: number, html: string) {
   // htmlparser2 builds an inert tree: no browser, scripts, assets or URL requests.
   const $ = load(html, { xml: { xmlMode: false, withEndIndices: true } })
   const identity = $('link[rel="canonical"]')
@@ -88,21 +92,19 @@ export function parseHistoryHtml(appId: number, html: string): HistoryChange[] {
             : original.hasClass('diff-removed') || /^Removed\b/u.test(label)
               ? 'remove'
               : 'change'
-        const value = own.find('ins, .ins').first().text().trim() || null
-        const old = own.find('del, .del').first().text().trim() || null
         let key = depotMatch?.[2] ?? heading
         if (branchName) key = 'branch'
         else if (depotMatch && !depotMatch[2]) key = 'membership'
         if (key === 'Depots' && operation === 'remove') key = 'unsupported'
         if (key && key !== 'Depots' && !ignoredKeys.has(key)) {
           operations.push(
-            normalizeOperation({
+            ...parseOperation({
               branch: nextBranch,
               depotId: nextDepotId,
               key,
               operation,
-              old,
-              value,
+              old: readHistoryValue(own, 'del, .del'),
+              value: readHistoryValue(own, 'ins, .ins'),
             }),
           )
         } else if (!key) {
@@ -146,12 +148,60 @@ export function parseHistoryHtml(appId: number, html: string): HistoryChange[] {
     )
   )
     throw new Error('Unsupported history ordering.')
-  return changes
+  // Only the latest unfiltered/depot-filtered page covers the interval from its
+  // newest panel to the header's app revision. A permalink or narrower filter does not.
+  const source = $('#js-skip-main').attr('href')
+  const currentPage = source?.match(
+    new RegExp(
+      `^https://steamdb\\.info/app/${appId}/history/(?:\\?filterkey=2)?#main$`,
+      'u',
+    ),
+  )
+  const revision = $('a[href="https://steamdb.info/faq/#changenumber"]')
+    .closest('tr')
+    .children('td')
+    .last()
+    .text()
+    .trim()
+  const parsedRevision = manifestIdSchema.safeParse(revision)
+  const currentChangeId =
+    currentPage &&
+    parsedRevision.success &&
+    BigInt(parsedRevision.data) >= BigInt(changes.at(-1)!.changeId)
+      ? parsedRevision.data
+      : null
+  return { changes, currentChangeId }
 }
 
-function normalizeOperation(
-  op: Omit<HistoryOperation, 'key'> & { key: string },
-): HistoryOperation {
+function readHistoryValue(own: ReturnType<CheerioAPI>, selector: string) {
+  const node = own.find(selector).first()
+  return node.length ? node.text().trim() : null
+}
+
+function parseOperation(raw: RawHistoryOperation): HistoryOperation[] {
+  if (isEmptyManifestPlaceholder(raw)) return []
+  return [
+    normalizeOperation({
+      ...raw,
+      old: raw.old || null,
+      value: raw.value || null,
+    }),
+  ]
+}
+
+function isEmptyManifestPlaceholder(op: RawHistoryOperation) {
+  // SteamDB can show an empty depot-level gid before a branch manifest exists.
+  // An explicit empty value is different from a missing value in malformed HTML.
+  const emptyValue =
+    op.operation === 'add'
+      ? op.old === null && op.value === ''
+      : op.operation === 'remove' && op.old === '' && op.value === null
+  return (
+    op.key === 'gid' && op.branch === null && op.depotId !== null && emptyValue
+  )
+}
+
+function normalizeOperation(op: RawHistoryOperation): HistoryOperation {
   if (op.key === 'branch' || op.key === 'membership')
     return { ...op, key: op.key, old: null, value: null }
   const key = supportedKeys.find((key) => key === op.key)
@@ -202,7 +252,7 @@ export function parseBuildRss(appId: number, xml: string): GameBuild[] {
         date: Number.isFinite(date) ? date : null,
         configuration: null,
         unresolvedReason:
-          'Import history HTML with a complete public baseline to resolve this build.',
+          'Import connected history with a complete public configuration, or a current saved page that matches Steam metadata.',
       }
     })
 }

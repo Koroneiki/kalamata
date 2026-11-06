@@ -21,13 +21,21 @@ import type {
   HistoryOperation,
 } from '../src/backend/apps/build-history/model'
 import { readBuildHistorySelection } from '../src/bun/import-build-history'
+import { createHistoryAnchor } from '../src/backend/apps/build-history/anchor'
+import type { HistoryAnchor } from '../src/backend/apps/build-history/model'
+import type { ProductInfo } from '../src/backend/steam/types'
+import { buildHistoryImportOutcome } from '../src/utils/build-history-import'
 
 const appId = 3493540
 const sample = await readFile(
   new URL('./data/build-history.html', import.meta.url),
   'utf8',
 )
-const changes = parseHistoryHtml(appId, sample)
+const { changes } = parseHistoryHtml(appId, sample)
+const partialSample = await readFile(
+  new URL('./data/build-history-partial.html', import.meta.url),
+  'utf8',
+)
 const roots: string[] = []
 afterEach(async () => {
   await Promise.all(
@@ -79,6 +87,340 @@ function rss(buildId = '25962684') {
   return `<rss><channel><link>https://steamdb.info/app/${appId}/patchnotes/</link><item><guid>build#${buildId}</guid><title>Public update</title><link>https://steamdb.info/patchnotes/${buildId}/?utm_source=rss</link><pubDate>Thu, 22 Oct 2026 13:01:59 +0000</pubDate></item></channel></rss>`
 }
 
+function currentProduct(): ProductInfo {
+  const appinfo = {
+    appid: '2379780',
+    common: { name: 'History fixture', type: 'game', gameid: '2379780' },
+    depots: {
+      branches: { public: { buildid: '17459173', timeupdated: '1740421315' } },
+      '2379781': {
+        config: { oslist: 'windows' },
+        manifests: {
+          public: { gid: '3512319404653808464', size: '1', download: '1' },
+        },
+      },
+      '2379782': {
+        config: { oslist: 'macos' },
+        manifests: {
+          public: { gid: '1898957422191678575', size: '1', download: '1' },
+        },
+      },
+      // This unchanged DLC is deliberately absent from the history excerpt.
+      '5001': {
+        config: { language: 'english' },
+        dlcappid: '5000',
+        manifests: {
+          public: { gid: '9999999999999999999', size: '1', download: '1' },
+        },
+      },
+    },
+  } as const
+  return {
+    appId: 2379780,
+    changenumber: 40033706,
+    missingToken: false,
+    appinfo,
+  }
+}
+
+function depotState(
+  depotId: number,
+  manifestId: string,
+): HistoryAnchor['depots'][number] {
+  return {
+    depotId,
+    manifestId,
+    platform: null,
+    language: null,
+    dlcAppId: null,
+    sharedAppId: null,
+    sharedInstall: false,
+  }
+}
+
+function withDepotHistory(markup: string) {
+  const $ = load(partialSample)
+  $(
+    '.panel-history[data-changeid="27640990"] > ul.app-history > li > span > ul.app-history',
+  ).prepend(markup)
+  return $.html()
+}
+
+test.each(['added', 'removed'])(
+  'size metadata and %s empty depot manifest placeholders do not change resolved configurations',
+  (operation) => {
+    const tag = operation === 'added' ? 'ins' : 'del'
+    const html = withDepotHistory(`
+      <li class="diff-modified"><span><i>Depot 2379781 maxsize:</i><del>123</del><ins>456</ins></span></li>
+      <li class="diff-${operation}"><span><i>Depot 2379782 gid:</i><${tag}></${tag}><span class="muted">[macOS]</span></span></li>
+    `)
+    const parsed = parseHistoryHtml(2379780, html)
+    const original = parseHistoryHtml(2379780, partialSample)
+    const anchor = createHistoryAnchor(
+      currentProduct(),
+      original.changes,
+      original.currentChangeId,
+    )!
+    const replay = (changes: HistoryChange[]) =>
+      replayHistory({
+        changes,
+        slices: [changes.map(({ changeId }) => changeId)],
+        anchors: [anchor],
+      })
+    expect(replay(parsed.changes)).toEqual(replay(original.changes))
+    expect(
+      replay(parsed.changes).every((build) => build.configuration !== null),
+    ).toBe(true)
+  },
+)
+
+test.each([
+  '<li class="diff-added"><span><i>Depot 2379782 gid:</i><ins>123</ins></span></li>',
+  '<li class="diff-removed"><span><i>Depot 2379782 gid:</i><del>123</del></span></li>',
+  '<li class="diff-modified"><span><i>Depot 2379782 gid:</i><del></del><ins></ins></span></li>',
+  '<li class="diff-added"><span><i>Depot 2379782 gid:</i></span></li>',
+  '<li class="diff-added"><span><i>Depot 2379782 config/mystery:</i><ins></ins></span></li>',
+  '<li><span>Changed <span class="branch-name">public</span> branch<ul class="app-history"><li class="diff-added"><span><i>Depot 2379782 gid:</i><ins></ins></span></li></ul></span></li>',
+])(
+  'unknown, malformed and branch-scoped depot evidence is not ignored: %s',
+  (markup) => {
+    const parsed = parseHistoryHtml(2379780, withDepotHistory(markup))
+    const anchor = createHistoryAnchor(
+      currentProduct(),
+      parsed.changes,
+      parsed.currentChangeId,
+    )!
+    const builds = replayHistory({
+      changes: parsed.changes,
+      slices: [parsed.changes.map(({ changeId }) => changeId)],
+      anchors: [anchor],
+    })
+    expect(builds).toHaveLength(2)
+    expect(builds.every((build) => build.configuration === null)).toBe(true)
+  },
+)
+
+test('partial history resolves from matching current metadata and carries depots never mentioned in the page', () => {
+  const { changes, currentChangeId } = parseHistoryHtml(2379780, partialSample)
+  const anchor = createHistoryAnchor(
+    currentProduct(),
+    changes,
+    currentChangeId,
+  )!
+  const builds = replayHistory({
+    changes,
+    slices: [changes.map(({ changeId }) => changeId)],
+    anchors: [anchor],
+  })
+  expect(builds.map(({ buildId }) => buildId)).toEqual(['16541019', '17459173'])
+  expect(builds.every((build) => build.configuration !== null)).toBe(true)
+  expect(
+    builds[0]!.configuration?.depots.find((depot) => depot.depotId === 2379781),
+  ).toMatchObject({
+    manifestId: '1872122861877006892',
+    platform: 'windows',
+  })
+  for (const build of builds)
+    expect(
+      build.configuration?.depots.find((depot) => depot.depotId === 5001),
+    ).toMatchObject({
+      manifestId: '9999999999999999999',
+      dlcAppId: 5000,
+      language: 'english',
+    })
+})
+
+test('stale snapshots, incomplete Steam metadata and narrowly filtered pages do not establish a configuration', () => {
+  const parsed = parseHistoryHtml(2379780, partialSample)
+  expect(
+    createHistoryAnchor(
+      { ...currentProduct(), changenumber: 40033707 },
+      parsed.changes,
+      parsed.currentChangeId,
+    ),
+  ).toBeNull()
+  expect(
+    createHistoryAnchor(
+      { ...currentProduct(), missingToken: true },
+      parsed.changes,
+      parsed.currentChangeId,
+    ),
+  ).toBeNull()
+  expect(
+    createHistoryAnchor(
+      { ...currentProduct(), appinfo: { appid: '2379780', public_only: '1' } },
+      parsed.changes,
+      parsed.currentChangeId,
+    ),
+  ).toBeNull()
+  for (const query of ['filterkey=3', 'filterkey=2&changeid=27640990']) {
+    const narrow = parseHistoryHtml(
+      2379780,
+      partialSample.replace('?filterkey=2#main', `?${query}#main`),
+    )
+    expect(
+      createHistoryAnchor(
+        currentProduct(),
+        narrow.changes,
+        narrow.currentChangeId,
+      ),
+    ).toBeNull()
+  }
+  expect(
+    resolve(parsed.changes).every((build) => build.configuration === null),
+  ).toBe(true)
+})
+
+test('snapshot replay stops at disconnected, contradictory and unsupported evidence', () => {
+  const history = [
+    change('1', [op('buildid', null, '90', '100'), op('gid', 1, '9', '10')]),
+    change('2', [op('buildid', null, '100', '200'), op('gid', 1, '10', '20')]),
+    change('3', [op('buildid', null, '200', '300'), op('gid', 1, '20', '30')]),
+  ]
+  const anchor = {
+    changeId: '3',
+    buildId: '300',
+    depots: [depotState(1, '30')],
+  }
+  const disconnected = replayHistory({
+    changes: history,
+    slices: [['1'], ['2', '3']],
+    anchors: [anchor],
+  })
+  expect(disconnected.map((build) => !!build.configuration)).toEqual([
+    false,
+    true,
+    true,
+  ])
+  const unsupported = structuredClone(history)
+  unsupported[1]!.operations.push(op('unsupported', 1, null, null, null))
+  const conflict = structuredClone(history)
+  conflict[1]!.operations[1]!.value = '21'
+  for (const changes of [unsupported, conflict])
+    expect(
+      replayHistory({
+        changes,
+        slices: [['1', '2', '3']],
+        anchors: [anchor],
+      }).map((build) => !!build.configuration),
+    ).toEqual([false, false, true])
+})
+
+test('backward reconstruction freezes releases and reverses metadata, depot additions and removals', () => {
+  const removed = op('membership', 2, null, null, null)
+  removed.operation = 'remove'
+  const history = [
+    change('1', [op('buildid', null, '90', '100'), op('gid', 1, '9', '10')]),
+    change('2', [
+      op('gid', 1, '10', '11'),
+      op('config/language', 1, null, 'english', null),
+    ]),
+    change('3', [
+      op('buildid', null, '100', '200'),
+      op('gid', 1, '11', '20'),
+      op('membership', 3, null, null, null),
+      op('gid', 3, null, '30'),
+      op('dlcappid', 3, null, '3000', null),
+      removed,
+      op('gid', 2, '40', null),
+    ]),
+    change('4', [op('buildid', null, '200', '300'), op('gid', 1, '20', '25')]),
+  ]
+  const anchor = {
+    changeId: '3',
+    buildId: '200',
+    depots: [
+      { ...depotState(1, '20'), language: 'english' },
+      { ...depotState(3, '30'), dlcAppId: 3000 },
+    ],
+  }
+  const builds = replayHistory({
+    changes: history,
+    slices: [['1', '2', '3', '4']],
+    anchors: [anchor],
+  })
+  expect(builds.map((build) => !!build.configuration)).toEqual([
+    true,
+    true,
+    true,
+  ])
+  expect(
+    builds[0]!.configuration?.depots.find((depot) => depot.depotId === 1),
+  ).toMatchObject({ manifestId: '10', language: null })
+  expect(
+    builds[0]!.configuration?.depots.find((depot) => depot.depotId === 2)
+      ?.manifestId,
+  ).toBe('40')
+  expect(
+    builds[0]!.configuration?.depots.some((depot) => depot.depotId === 3),
+  ).toBe(false)
+  expect(
+    builds[1]!.configuration?.depots.find((depot) => depot.depotId === 1)
+      ?.manifestId,
+  ).toBe('20')
+  expect(
+    builds[2]!.configuration?.depots.find((depot) => depot.depotId === 1)
+      ?.manifestId,
+  ).toBe('25')
+})
+
+test('re-import refines previously unsupported records, persists anchors and remains usable offline', async () => {
+  const directory = await root()
+  const appId = 2379780
+  const html = withDepotHistory(`
+    <li class="diff-removed"><span><i>Depot 2379781 maxsize:</i><del>123</del></span></li>
+    <li class="diff-added"><span><i>Depot 2379782 gid:</i><ins></ins></span></li>
+    <li class="diff-removed"><span><i>Depot 2379782 gid:</i><del></del></span></li>
+  `)
+  const parsed = parseHistoryHtml(appId, html)
+  const oldChanges = structuredClone(parsed.changes)
+  // Older imports persisted these harmless fields as unknown operations.
+  oldChanges
+    .find(({ changeId }) => changeId === '27640990')!
+    .operations.unshift(
+      op('unsupported', 2379781, null, null, null),
+      op('unsupported', 2379782, null, null, null),
+      { ...op('unsupported', 2379782, null, null, null), operation: 'remove' },
+    )
+  const path = join(directory, 'history/builds', `${appId}.json`)
+  await mkdir(join(directory, 'history/builds'), { recursive: true })
+  await writeFile(
+    path,
+    JSON.stringify({
+      version: 1,
+      appId,
+      changes: oldChanges,
+      slices: [oldChanges.map(({ changeId }) => changeId)],
+      builds: resolve(oldChanges),
+    }),
+  )
+  const service = new BuildHistoryService(directory, undefined, async () =>
+    currentProduct(),
+  )
+  const builds = await service.importHtml(appId, html)
+  expect(builds).toHaveLength(2)
+  expect(builds.every((build) => build.configuration !== null)).toBe(true)
+  const offline = new BuildHistoryService(directory, undefined, async () => {
+    throw new Error('offline')
+  })
+  expect(await offline.list(appId)).toEqual(builds)
+  expect(await offline.importHtml(appId, html)).toEqual(builds)
+  await expect(
+    offline.importHtml(
+      appId,
+      html.replace('1872122861877006892', '1872122861877006893'),
+    ),
+  ).rejects.toThrow('Conflicting')
+  const fresh = new BuildHistoryService(await root(), undefined, async () => {
+    throw new Error('offline')
+  })
+  expect(
+    (await fresh.importHtml(appId, html)).every(
+      (build) => build.configuration === null,
+    ),
+  ).toBe(true)
+})
+
 test('saved history isolates public builds, carries unchanged DLC, and preserves exact manifest IDs', () => {
   const builds = resolve(changes)
   expect(builds.map(({ buildId }) => buildId)).toEqual([
@@ -101,6 +443,20 @@ test('saved history isolates public builds, carries unchanged DLC, and preserves
     builds[2]!.configuration?.depots.find(({ depotId }) => depotId === 3493541)
       ?.manifestId,
   ).toBe('8259401903096086869')
+})
+
+test('import feedback distinguishes fully, partly and unsuccessfully resolved public histories', () => {
+  const resolved = resolve(changes)
+  const unresolved = resolved.map((build) => ({
+    ...build,
+    configuration: null,
+  }))
+  expect(buildHistoryImportOutcome(resolved).variant).toBe('success')
+  expect(buildHistoryImportOutcome(unresolved).variant).toBe('warning')
+  expect(buildHistoryImportOutcome([]).variant).toBe('warning')
+  const mixed = buildHistoryImportOutcome([resolved[0]!, ...unresolved])
+  expect(mixed.variant).toBe('warning')
+  expect(mixed.message).toContain('1 public builds resolved, 3 not resolved')
 })
 
 test('atomic snapshots freeze first occurrences; later manifests, metadata, additions and removals feed future builds', () => {
@@ -166,7 +522,7 @@ test('missing baseline, disconnected intervals and unknown relevant changes rema
     'Depot 3493541 config/mystery:',
   )
   expect(
-    resolve(parseHistoryHtml(appId, modified)).every(
+    resolve(parseHistoryHtml(appId, modified).changes).every(
       (build) => !build.configuration,
     ),
   ).toBe(true)
@@ -324,7 +680,7 @@ test('native selection cancellation and local reading are independent of parsing
     parseHistoryHtml(
       appId,
       (await readBuildHistorySelection(async () => [path]))!,
-    ),
+    ).changes,
   ).toEqual(changes)
   await expect(
     readBuildHistorySelection(async () => [join(directory, 'missing.html')]),

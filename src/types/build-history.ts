@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { manifestIdSchema, steamIdSchema } from './schemas.ts'
 
-const historicalDepotSchema = z.strictObject({
+export const historicalDepotSchema = z.strictObject({
   depotId: steamIdSchema,
   manifestId: manifestIdSchema,
   platform: z.string().nullable(),

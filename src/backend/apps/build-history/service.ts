@@ -3,9 +3,15 @@ import { join } from 'node:path'
 import type { GameBuild } from '../../../types/build-history.ts'
 import { steamIdSchema } from '../../../types/schemas.ts'
 import { writeDurableJson } from '../../filesystem/durable-json.ts'
-import { historyFileSchema, type HistoryFile } from './model.ts'
+import {
+  historyFileSchema,
+  type HistoryChange,
+  type HistoryFile,
+} from './model.ts'
 import { parseBuildRss, parseHistoryHtml } from './sources.ts'
 import { replayHistory } from './replay.ts'
+import { createHistoryAnchor } from './anchor.ts'
+import type { ProductInfo } from '../../steam/types.ts'
 
 export class BuildHistoryService {
   private readonly pending = new Map<number, Promise<unknown>>()
@@ -20,6 +26,7 @@ export class BuildHistoryService {
         throw new Error(`SteamDB RSS refresh failed (${response.status}).`)
       return response.text()
     },
+    private readonly getProductInfo?: (appId: number) => Promise<ProductInfo>,
   ) {}
 
   async list(appId: number) {
@@ -37,27 +44,13 @@ export class BuildHistoryService {
   }
 
   importHtml(appId: number, html: string) {
-    return this.update(appId, (file) => {
-      const incoming = parseHistoryHtml(appId, html)
-      const changes = new Map(
-        file.changes.map((change) => [change.changeId, change]),
+    return this.update(appId, async (file) => {
+      const { changes: incoming, currentChangeId } = parseHistoryHtml(
+        appId,
+        html,
       )
-      for (const change of incoming) {
-        const existing = changes.get(change.changeId)
-        if (existing && JSON.stringify(existing) !== JSON.stringify(change))
-          throw new Error(
-            `Conflicting history for changelist ${change.changeId}.`,
-          )
-        changes.set(change.changeId, change)
-      }
-      const slice = incoming.map(({ changeId }) => changeId)
-      if (
-        !file.slices.some(
-          (existing) => JSON.stringify(existing) === JSON.stringify(slice),
-        )
-      )
-        file.slices.push(slice)
-      file.changes = [...changes.values()]
+      mergeChanges(file, incoming)
+      await this.captureAnchor(file, incoming, currentChangeId)
       // Replay all evidence: an older import can establish an earlier first release.
       const builds = new Map(file.builds.map((build) => [build.buildId, build]))
       for (const build of replayHistory(file))
@@ -67,6 +60,27 @@ export class BuildHistoryService {
         })
       file.builds = [...builds.values()]
     })
+  }
+
+  private async captureAnchor(
+    file: HistoryFile,
+    incoming: HistoryChange[],
+    currentChangeId: string | null,
+  ) {
+    if (!this.getProductInfo) return
+    // Snapshot assistance is optional: offline imports still preserve and replay HTML evidence.
+    const product = await this.getProductInfo(file.appId).catch(() => null)
+    if (!product || product.appId !== file.appId) return
+    const anchor = createHistoryAnchor(product, incoming, currentChangeId)
+    if (!anchor) return
+    const existing = file.anchors.find(
+      (item) => item.changeId === anchor.changeId,
+    )
+    if (existing && JSON.stringify(existing) !== JSON.stringify(anchor))
+      throw new Error(
+        `Conflicting Steam snapshot for changelist ${anchor.changeId}.`,
+      )
+    if (!existing) file.anchors.push(anchor)
   }
 
   private path(appId: number) {
@@ -85,7 +99,14 @@ export class BuildHistoryService {
       contents = await readFile(path, 'utf8')
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT')
-        return { version: 1, appId, changes: [], slices: [], builds: [] }
+        return {
+          version: 1,
+          appId,
+          changes: [],
+          slices: [],
+          builds: [],
+          anchors: [],
+        }
       throw error
     }
     const file = historyFileSchema.parse(JSON.parse(contents))
@@ -94,6 +115,12 @@ export class BuildHistoryService {
     const ids = new Set(file.changes.map(({ changeId }) => changeId))
     if (
       ids.size !== file.changes.length ||
+      file.anchors.some(
+        (anchor) =>
+          !ids.has(anchor.changeId) ||
+          new Set(anchor.depots.map(({ depotId }) => depotId)).size !==
+            anchor.depots.length,
+      ) ||
       file.slices.some((slice) =>
         slice.some(
           (id, index) =>
@@ -133,6 +160,46 @@ export class BuildHistoryService {
       .catch(() => {})
     return operation
   }
+}
+
+function mergeChanges(file: HistoryFile, incoming: HistoryChange[]) {
+  const changes = new Map(
+    file.changes.map((change) => [change.changeId, change]),
+  )
+  for (const change of incoming) {
+    const existing = changes.get(change.changeId)
+    if (
+      existing &&
+      JSON.stringify(existing) !== JSON.stringify(change) &&
+      !refinesUnsupportedChanges(existing, change)
+    )
+      throw new Error(`Conflicting history for changelist ${change.changeId}.`)
+    changes.set(change.changeId, change)
+  }
+  const slice = incoming.map(({ changeId }) => changeId)
+  if (
+    !file.slices.some(
+      (existing) => JSON.stringify(existing) === JSON.stringify(slice),
+    )
+  )
+    file.slices.push(slice)
+  file.changes = [...changes.values()]
+}
+
+function refinesUnsupportedChanges(
+  existing: HistoryFile['changes'][number],
+  incoming: HistoryFile['changes'][number],
+) {
+  // Older parsers discarded unknown field names. Re-importing can refine those
+  // records, but must never change any previously understood value.
+  const supported = (change: HistoryFile['changes'][number]) => ({
+    ...change,
+    operations: change.operations.filter(({ key }) => key !== 'unsupported'),
+  })
+  return (
+    existing.operations.some(({ key }) => key === 'unsupported') &&
+    JSON.stringify(supported(existing)) === JSON.stringify(supported(incoming))
+  )
 }
 
 function mergeRssBuilds(existing: GameBuild[], incoming: GameBuild[]) {

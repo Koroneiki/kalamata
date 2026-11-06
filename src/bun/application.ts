@@ -98,7 +98,11 @@ void steam.initializeDepotKeyCache(database).catch((error) => {
   })
 })
 const appService = new AppService(steam, database)
-const buildHistory = new BuildHistoryService(Utils.paths.userData)
+const buildHistory = new BuildHistoryService(
+  Utils.paths.userData,
+  undefined,
+  (appId) => steam.getProductInfo(appId),
+)
 const installDirectory = new InstallDirectoryService(
   Utils.paths.userData,
   steam,

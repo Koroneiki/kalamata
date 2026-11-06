@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryCache } from '@pinia/colada'
 import { ref, watch } from 'vue'
+import { appToast } from '@/lib/toast'
+import { buildHistoryImportOutcome } from '@/utils/build-history-import'
 import {
   getBuildHistory,
   importBuildHistory,
@@ -25,10 +27,12 @@ export function useBuildHistory(appId: () => number) {
   })
   const importHtml = useMutation({
     mutation: importBuildHistory,
-    onSuccess: (builds, id) =>
-      builds === null
-        ? undefined
-        : cache.invalidateQueries({ key: key(id), exact: true }),
+    onSuccess: (builds, id) => {
+      if (builds === null) return
+      const outcome = buildHistoryImportOutcome(builds)
+      appToast[outcome.variant](outcome.message)
+      return cache.invalidateQueries({ key: key(id), exact: true })
+    },
   })
   const visited = new Set<number>()
 
