@@ -108,7 +108,7 @@ async function openLink(url: string) {
                 >Unresolved</Badge
               >
             </div>
-            <p v-if="build.title" class="mt-1 text-sm">{{ build.title }}</p>
+            <p class="mt-1 text-sm">{{ build.title || 'No title' }}</p>
             <p v-if="build.date !== null" class="text-muted-foreground text-xs">
               {{ new Date(build.date).toLocaleString() }}
             </p>

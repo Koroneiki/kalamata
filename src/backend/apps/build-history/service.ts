@@ -211,7 +211,8 @@ function mergeRssBuilds(existing: GameBuild[], incoming: GameBuild[]) {
       previous
         ? {
             ...previous,
-            title: build.title ?? previous.title,
+            // A titleless feed entry must also clear titles cached by older parsers.
+            title: build.title,
             date: previous.date ?? build.date,
           }
         : build,

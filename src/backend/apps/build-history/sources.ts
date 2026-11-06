@@ -248,7 +248,13 @@ export function parseBuildRss(appId: number, xml: string): GameBuild[] {
       return {
         branch: 'public',
         buildId,
-        title: $(item).children('title').text() || null,
+        // RSS titles are generic; descriptions carry the patch title plus build metadata.
+        title:
+          $(item)
+            .children('description')
+            .text()
+            .replace(/\s*\(SteamDB Build \d+\)$|^SteamDB Build \d+$/u, '')
+            .trim() || null,
         date: Number.isFinite(date) ? date : null,
         configuration: null,
         unresolvedReason:

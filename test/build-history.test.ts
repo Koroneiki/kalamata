@@ -83,8 +83,11 @@ function page(ids: string[]) {
   })
   return $.html()
 }
-function rss(buildId = '25962684') {
-  return `<rss><channel><link>https://steamdb.info/app/${appId}/patchnotes/</link><item><guid>build#${buildId}</guid><title>Public update</title><link>https://steamdb.info/patchnotes/${buildId}/?utm_source=rss</link><pubDate>Thu, 22 Oct 2026 13:01:59 +0000</pubDate></item></channel></rss>`
+function rss(
+  buildId = '25962684',
+  description = `Public update (SteamDB Build ${buildId})`,
+) {
+  return `<rss><channel><link>https://steamdb.info/app/${appId}/patchnotes/</link><item><guid>build#${buildId}</guid><title>Game update for 22 October 2026</title><description>${description}</description><link>https://steamdb.info/patchnotes/${buildId}/?utm_source=rss</link><pubDate>Thu, 22 Oct 2026 13:01:59 +0000</pubDate></item></channel></rss>`
 }
 
 function currentProduct(): ProductInfo {
@@ -587,6 +590,20 @@ test('imports merge overlapping coverage, deduplicate, survive restart and rejec
   expect(stored).not.toContain('<html')
 })
 
+test.each([
+  [
+    'Hotfix &amp; improvements (SteamDB Build 25962684)',
+    'Hotfix & improvements',
+  ],
+  ['<![CDATA[Version 2 (beta) (SteamDB Build 25962684)]]>', 'Version 2 (beta)'],
+  ['SteamDB Build 25962684', null],
+  ['', null],
+])('RSS extracts patch titles from descriptions: %s', (description, title) => {
+  expect(parseBuildRss(appId, rss('25962684', description))[0]?.title).toBe(
+    title,
+  )
+})
+
 test('RSS uses validated build identity/date, preserves RSS-only builds and merges concurrently with imports', async () => {
   const directory = await root()
   let feed = rss('12345678')
@@ -616,6 +633,18 @@ test('RSS uses validated build identity/date, preserves RSS-only builds and merg
       '<!DOCTYPE rss [<!ENTITY x SYSTEM "file:///etc/passwd">]>' + rss(),
     ),
   ).toThrow()
+})
+
+test('refresh clears cached titles when the feed has no patch title', async () => {
+  const directory = await root()
+  let feed = rss()
+  const service = new BuildHistoryService(directory, async () => feed)
+  await service.refresh(appId)
+  feed = rss('25962684', 'SteamDB Build 25962684')
+  expect((await service.refresh(appId))[0]?.title).toBeNull()
+  expect(
+    (await new BuildHistoryService(directory).list(appId))[0]?.title,
+  ).toBeNull()
 })
 
 test('invalid storage is never treated as empty or overwritten; failed writes do not publish success', async () => {
