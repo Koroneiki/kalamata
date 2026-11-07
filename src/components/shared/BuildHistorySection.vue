@@ -18,10 +18,10 @@ const props = defineProps<{
 const emit = defineEmits<{
   useBuild: [build: GameBuild]
 }>()
-const { history, refresh, importHtml, error, runImport, runRefresh } =
+const { history, refresh, importHistory, error, runImport, runRefresh } =
   props.state
 const busy = computed(
-  () => refresh.isLoading.value || importHtml.isLoading.value,
+  () => refresh.isLoading.value || importHistory.isLoading.value,
 )
 async function openLink(url: string) {
   try {
@@ -50,7 +50,14 @@ async function openLink(url: string) {
           "
           >SteamDB</Button
         >
-        <Button size="sm" variant="outline" :disabled="busy" @click="runImport"
+        <Button size="sm" :disabled="busy" @click="runImport('steamdb')"
+          >Import from SteamDB</Button
+        >
+        <Button
+          size="sm"
+          variant="outline"
+          :disabled="busy"
+          @click="runImport('file')"
           >Import history HTML</Button
         >
         <Button

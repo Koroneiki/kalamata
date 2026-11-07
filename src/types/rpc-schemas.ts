@@ -478,6 +478,7 @@ const rpcRequestSchemas = {
   getBuildHistory: idRequestSchema,
   refreshBuildHistory: idRequestSchema,
   importBuildHistory: idRequestSchema,
+  importBuildHistoryFromSteamDb: idRequestSchema,
   getAppSummary: idRequestSchema,
   getAppDetails: idRequestSchema,
   getAppDetailsBatch: strict({
@@ -576,6 +577,7 @@ export const rpcResponseSchemas = {
   getBuildHistory: buildHistorySchema,
   refreshBuildHistory: buildHistorySchema,
   importBuildHistory: buildHistorySchema.nullable(),
+  importBuildHistoryFromSteamDb: buildHistorySchema.nullable(),
   getAppSummary: appSummarySchema,
   getAppDetails: appDetailsSchema,
   getAppDetailsBatch: z.array(appDetailsSchema),

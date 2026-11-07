@@ -9,6 +9,7 @@ import { SteamService } from '../backend/index.ts'
 import { AppService } from '../backend/apps/app-service.ts'
 import { BuildHistoryService } from '../backend/apps/build-history/service.ts'
 import { readBuildHistorySelection } from './import-build-history.ts'
+import { SteamDbHistoryImporter } from './steamdb-history-import.ts'
 import {
   ColdClientDependencyService,
   automaticCheckIntervalMs,
@@ -102,6 +103,10 @@ const buildHistory = new BuildHistoryService(
   Utils.paths.userData,
   undefined,
   (appId) => steam.getProductInfo(appId),
+)
+const steamDbHistoryImporter = new SteamDbHistoryImporter(
+  (options) => new BrowserWindow(options),
+  Electrobun.events,
 )
 const installDirectory = new InstallDirectoryService(
   Utils.paths.userData,
@@ -233,6 +238,12 @@ const rpc = BrowserView.defineRPC<AppRpc>({
           }),
         )
         return html === null ? null : buildHistory.importHtml(appId, html)
+      },
+      async importBuildHistoryFromSteamDb({ appId }) {
+        const html = await steamDbHistoryImporter.open(appId)
+        return html === null || shutdownStarted
+          ? null
+          : buildHistory.importHtml(appId, html)
       },
       async getAppSummary({ appId }) {
         return appService.getAppSummary(appId)
@@ -504,6 +515,7 @@ function assertApplicationUpdateCanRestart() {
 function shutdownApplicationServices(): Promise<void> {
   if (shutdownPromise) return shutdownPromise
   shutdownStarted = true
+  steamDbHistoryImporter.dispose()
   if (updateTimer) clearInterval(updateTimer)
   backgroundDownloads.stopAccepting()
   diagnostics.info({ event: 'app.shutdown-started' })

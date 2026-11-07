@@ -5,6 +5,7 @@ import { buildHistoryImportOutcome } from '@/utils/build-history-import'
 import {
   getBuildHistory,
   importBuildHistory,
+  importBuildHistoryFromSteamDb,
   refreshBuildHistory,
 } from '@/api/build-history'
 
@@ -25,9 +26,12 @@ export function useBuildHistory(appId: () => number) {
     onSuccess: (_, id) =>
       cache.invalidateQueries({ key: key(id), exact: true }),
   })
-  const importHtml = useMutation({
-    mutation: importBuildHistory,
-    onSuccess: (builds, id) => {
+  const importHistory = useMutation({
+    mutation: ({ id, source }: { id: number; source: 'steamdb' | 'file' }) =>
+      source === 'steamdb'
+        ? importBuildHistoryFromSteamDb(id)
+        : importBuildHistory(id),
+    onSuccess: (builds, { id }) => {
       if (builds === null) return
       const outcome = buildHistoryImportOutcome(builds)
       appToast[outcome.variant](outcome.message)
@@ -36,11 +40,11 @@ export function useBuildHistory(appId: () => number) {
   })
   const visited = new Set<number>()
 
-  async function runImport() {
+  async function runImport(source: 'steamdb' | 'file') {
     const id = appId()
     error.value = ''
     try {
-      await importHtml.mutateAsync(id)
+      await importHistory.mutateAsync({ id, source })
     } catch (cause) {
       if (appId() === id)
         error.value = cause instanceof Error ? cause.message : String(cause)
@@ -69,5 +73,5 @@ export function useBuildHistory(appId: () => number) {
   watch(appId, () => {
     error.value = ''
   })
-  return { history, refresh, importHtml, error, runImport, runRefresh }
+  return { history, refresh, importHistory, error, runImport, runRefresh }
 }

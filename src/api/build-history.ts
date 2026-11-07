@@ -11,3 +11,7 @@ export function refreshBuildHistory(appId: number) {
 export function importBuildHistory(appId: number) {
   return request('importBuildHistory', { appId })
 }
+
+export function importBuildHistoryFromSteamDb(appId: number) {
+  return request('importBuildHistoryFromSteamDb', { appId })
+}
