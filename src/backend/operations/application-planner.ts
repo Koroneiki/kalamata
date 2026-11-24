@@ -8,6 +8,12 @@ import type { KalamataDatabase } from '../../db/database.ts'
 import { validateManagedManifest } from '../../db/manifest-files.ts'
 import { depotKeyFromHex } from '../../db/validation.ts'
 import type { DepotManifestTarget, OperationKind } from '../../types/rpc.ts'
+import type { HistoricalDepot } from '../../types/build-history.ts'
+import {
+  canRemoveDuringHistoricalInstall,
+  matchesHistoricalDepot,
+  matchesHistoricalManifestTargets,
+} from '../../utils/historical-depots.ts'
 
 type InstalledDepotRow = ReturnType<KalamataDatabase['getInstalls']>[number]
 type PublicDepot = ReturnType<typeof extractPublicDepots>[number]
@@ -38,6 +44,7 @@ export interface ApplicationPlanRequest {
   desiredDepotIds?: number[]
   fixedDesired?: ApplicationDepotRecord[]
   manifestTargets?: DepotManifestTarget[]
+  historicalDepots?: HistoricalDepot[]
 }
 
 export interface ApplicationMetadataService {
@@ -77,6 +84,7 @@ export async function planApplication(
   )
   signal.throwIfAborted()
   const metadata = new Map(publicDepots.map((depot) => [depot.depotId, depot]))
+  validateHistoricalPlan(request, desiredIds, metadata, installedRows)
   const metadataOrder = publicDepots.map(({ depotId }) => depotId)
   // Physical resources are shared; ownership remains specific to each occurrence.
   const resources: DepotResources = new Map()
@@ -182,7 +190,9 @@ async function getPublicDepots(
 ): Promise<PublicDepot[]> {
   const canPlanLocally =
     request.fixedDesired !== undefined ||
-    ((request.kind === 'repair' || pureRemoval) && !needsOwnershipMetadata)
+    (!request.historicalDepots &&
+      (request.kind === 'repair' || pureRemoval) &&
+      !needsOwnershipMetadata)
   if (canPlanLocally) return []
 
   const product = await abortable(
@@ -196,6 +206,46 @@ async function getPublicDepots(
     signal,
   )
   return extractPublicDepots(product, installedDepotIds)
+}
+
+function validateHistoricalPlan(
+  request: ApplicationPlanRequest,
+  desiredIds: ReadonlySet<number>,
+  metadata: DepotMetadata,
+  installed: InstalledDepotRow[],
+) {
+  const historical = request.historicalDepots
+  if (!historical) return
+  if (
+    !matchesHistoricalManifestTargets(
+      desiredIds,
+      historical,
+      request.manifestTargets ?? [],
+    )
+  )
+    throw new ApplicationTransactionError(
+      'historical-target',
+      'Historical manifest targets no longer cover the desired depots.',
+    )
+  const incompatible = historical.find((depot) => {
+    const current = metadata.get(depot.depotId)
+    return !current || !matchesHistoricalDepot(request.appId, current, depot)
+  })
+  if (incompatible)
+    throw new ApplicationTransactionError(
+      'historical-target',
+      `Depot ${incompatible.depotId} no longer has compatible historical ownership, platform, or language metadata.`,
+    )
+  const uncovered = installed.find(
+    ({ depotId }) =>
+      !desiredIds.has(depotId) &&
+      !canRemoveDuringHistoricalInstall(request.appId, metadata.get(depotId)),
+  )
+  if (uncovered)
+    throw new ApplicationTransactionError(
+      'historical-target',
+      `Installed depot ${uncovered.depotId} cannot be removed using the base app's build history.`,
+    )
 }
 
 function validateDesiredAvailability(

@@ -10,6 +10,10 @@ interface DepotOperationDraft {
   historicalBuild?: GameBuild
 }
 
+function manualTargets(draft?: DepotOperationDraft) {
+  return draft?.historicalBuild ? [] : (draft?.manifestTargets ?? [])
+}
+
 export function normalizeDepotDraftEdit(
   depotIds: number[],
   eligibleDepotIds: ReadonlySet<number>,
@@ -31,10 +35,17 @@ export const useDepotOperationDraftStore = defineStore(
     function editDepotIds(appId: number, depotIds: number[]) {
       const current = drafts.get(appId)
       const selected = new Set(depotIds)
+      if (
+        current?.historicalBuild &&
+        current.depotIds.length === selected.size &&
+        current.depotIds.every((id) => selected.has(id))
+      )
+        return
       drafts.set(appId, {
         depotIds: [...depotIds],
-        manifestTargets: (current?.manifestTargets ?? []).filter(
-          ({ depotId }) => selected.has(depotId),
+        // Manual edits replace a historical draft, never leave mixed old/current targets.
+        manifestTargets: manualTargets(current).filter(({ depotId }) =>
+          selected.has(depotId),
         ),
       })
     }
@@ -54,7 +65,7 @@ export const useDepotOperationDraftStore = defineStore(
       drafts.set(appId, {
         depotIds,
         manifestTargets: [
-          ...current.manifestTargets.filter(
+          ...manualTargets(current).filter(
             ({ depotId }) => depotId !== target.depotId,
           ),
           target,
@@ -102,7 +113,7 @@ export const useDepotOperationDraftStore = defineStore(
     function removeManifestTarget(appId: number, depotId: number) {
       const current = drafts.get(appId)
       if (!current) return
-      current.manifestTargets = current.manifestTargets.filter(
+      current.manifestTargets = manualTargets(current).filter(
         (target) => target.depotId !== depotId,
       )
       delete current.historicalBuild

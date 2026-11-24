@@ -275,10 +275,11 @@ function product(
 
 export function products(
   dlcManifestId: string = DEPOTS[1].manifestId,
+  basePlatform = 'windows',
 ): ProductInfoResult {
   return {
     baseProduct: product(APP_ID, `${APP_ID}`, {
-      [DEPOTS[0].depotId]: depotMetadata(DEPOTS[0].manifestId),
+      [DEPOTS[0].depotId]: depotMetadata(DEPOTS[0].manifestId, basePlatform),
     }),
     listedDlcAppIds: [DLC_APP_ID],
     dlcProducts: [
@@ -291,9 +292,9 @@ export function products(
   }
 }
 
-function depotMetadata(manifestId: string) {
+function depotMetadata(manifestId: string, platform = 'windows') {
   return {
-    config: { oslist: 'windows' },
+    config: { oslist: platform },
     manifests: { public: { gid: manifestId, size: '10', download: '10' } },
   }
 }

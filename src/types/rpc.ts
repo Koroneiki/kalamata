@@ -5,6 +5,7 @@ import type {
 import type { BackgroundDownloadsSnapshot } from './background-downloads.ts'
 import type { RpcRequests } from './rpc-schemas.ts'
 import type { DownloadHistoryEntry } from './download-history.ts'
+import type { HistoricalDepot } from './build-history.ts'
 
 export interface AppSummary {
   appId: number
@@ -48,6 +49,8 @@ interface AppDepotBase {
   depotId: number
   // Installed-only metadata cannot establish safe historical ownership/order.
   metadataSource?: 'public' | 'installed'
+  metadataAppId?: number
+  shared?: boolean
   mountIndex: number
   ownerAppId: number
   ownerAppName: string | null
@@ -127,12 +130,14 @@ export interface StartDownloadRequest {
   installPath: string
   depotIds: number[]
   manifestTargets?: DepotManifestTarget[]
+  historicalDepots?: HistoricalDepot[]
 }
 
 export interface QueueDepotUpdateRequest {
   appId: number
   desiredDepotIds: number[]
   manifestTargets?: DepotManifestTarget[]
+  historicalDepots?: HistoricalDepot[]
   priority?: boolean
 }
 
@@ -140,6 +145,7 @@ export interface PreviewApplicationOperationRequest {
   appId: number
   desiredDepotIds: number[]
   manifestTargets?: DepotManifestTarget[]
+  historicalDepots?: HistoricalDepot[]
 }
 
 export interface DepotManifestTarget {
@@ -270,6 +276,7 @@ export type OperationPhase =
 
 export type OperationErrorKind =
   | 'planning'
+  | 'historical-target'
   | 'unavailable-resource'
   | 'insufficient-space'
   | 'steam'

@@ -279,6 +279,7 @@ export class DownloadQueueCoordinator {
         installPath,
         depotIds: request.depotIds,
         manifestTargets: request.manifestTargets,
+        historicalDepots: request.historicalDepots,
         createdAt: Date.now(),
       }
       return this.acceptQueueItem(item, true)
@@ -307,6 +308,7 @@ export class DownloadQueueCoordinator {
         installPath,
         depotIds: request.desiredDepotIds,
         manifestTargets: request.manifestTargets,
+        historicalDepots: request.historicalDepots,
         createdAt: Date.now(),
       }
       return request.priority
@@ -333,6 +335,7 @@ export class DownloadQueueCoordinator {
             installPath: entry?.installPath ?? '',
             desiredDepotIds: request.desiredDepotIds,
             manifestTargets: request.manifestTargets,
+            historicalDepots: request.historicalDepots,
           }
         : {
             kind: 'download',
@@ -340,6 +343,7 @@ export class DownloadQueueCoordinator {
             installPath: '',
             requestedDepotIds: request.desiredDepotIds,
             manifestTargets: request.manifestTargets,
+            historicalDepots: request.historicalDepots,
           },
       this.steam,
       this.database,
@@ -773,6 +777,7 @@ export class DownloadQueueCoordinator {
         ...(request.desiredDepotIds ?? request.requestedDepotIds ?? []),
       ],
       manifestTargets: request.manifestTargets,
+      historicalDepots: request.historicalDepots,
       createdAt: Date.now(),
     }
   }
@@ -1238,6 +1243,7 @@ export class DownloadQueueCoordinator {
       appId: item.appId,
       installPath: item.installPath,
       manifestTargets: item.manifestTargets,
+      historicalDepots: item.historicalDepots,
     }
     if (item.kind === 'download') request.requestedDepotIds = item.depotIds
     if (item.kind === 'reconcile') request.desiredDepotIds = item.depotIds

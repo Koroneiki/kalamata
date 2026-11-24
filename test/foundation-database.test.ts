@@ -201,15 +201,17 @@ describe('foundation database', () => {
         'INSERT INTO library_depot_selections (app_id, depot_id) VALUES (?, ?)',
       )
       .run(10, 30)
-    db.appendApplicationQueueItem({
-      id: 'queued-update',
-      appId: 10,
-      kind: 'reconcile',
-      installPath: root!,
-      depotIds: [20],
-      manifestTargets: [{ depotId: 20, manifestId: '123' }],
-      createdAt: 2000,
-    })
+    // Seed the old queue schema before upgrading to historical depot constraints.
+    db.sqlite
+      .query(
+        "INSERT INTO application_queue_items (id, app_id, kind, install_path, position, created_at) VALUES ('queued-update', 10, 'reconcile', ?, 0, 2000)",
+      )
+      .run(root!)
+    db.sqlite
+      .query(
+        "INSERT INTO application_queue_item_depots (queue_item_id, depot_id, request_position, manifest_id) VALUES ('queued-update', 20, 0, '123')",
+      )
+      .run()
     db.close()
     database = undefined
 
@@ -230,6 +232,7 @@ describe('foundation database', () => {
         manifestTargets: [{ depotId: 20, manifestId: '123' }],
       }),
     ])
+    expect(db.getApplicationQueueItems()[0]?.historicalDepots).toBeUndefined()
     expect(
       db.sqlite
         .query<{ count: number }, []>(

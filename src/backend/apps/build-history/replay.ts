@@ -8,6 +8,8 @@ import type {
   HistoryFile,
   HistoryOperation,
 } from './model.ts'
+import { historyEventId } from './model.ts'
+import { orderHistory } from './coverage.ts'
 
 type WorkingDepot = Omit<HistoricalDepot, 'manifestId'> & {
   manifestId: string | null
@@ -16,7 +18,12 @@ type WorkingDepot = Omit<HistoricalDepot, 'manifestId'> & {
 type ConfigurationEvidence = {
   configuration: GameBuild['configuration']
   reason: string | null
+  failure: string | null
+  contestedAnchor?: string
 }
+
+const configurationConflict =
+  'Contradictory complete configurations from baseline and Steam snapshot evidence.'
 
 function emptyDepot(depotId: number): WorkingDepot {
   return {
@@ -39,15 +46,22 @@ export function replayHistory(
       slice.slice(1).map((id, index) => `${slice[index]}:${id}`),
     ),
   )
-  const changes = [...file.changes].sort((a, b) =>
-    BigInt(a.changeId) < BigInt(b.changeId) ? -1 : 1,
-  )
+  const changes = orderHistory(file.changes, file.slices)
   const builds = new Map<string, GameBuild>()
   const anchors = new Map(
-    (file.anchors ?? []).map((anchor) => [anchor.changeId, anchor]),
+    (file.anchors ?? []).map((anchor) => [anchor.eventId, anchor]),
   )
-  const reconstructed = reconstructBackwards(changes, edges, anchors)
-  const forward = reconstructForwards(changes, edges, anchors)
+  const { configurations: forward, contestedAnchors } = reconstructForwards(
+    changes,
+    edges,
+    anchors,
+  )
+  const backward = reconstructBackwards(
+    changes,
+    edges,
+    anchors,
+    contestedAnchors,
+  )
   for (const change of changes) {
     for (const op of change.operations) {
       if (
@@ -57,24 +71,57 @@ export function replayHistory(
         builds.has(op.value)
       )
         continue
-      const before = forward.get(change.changeId)!
-      const after = reconstructed.get(change.changeId)
-      const configuration = before.configuration ?? after?.configuration ?? null
+      const before = forward.get(historyEventId(change))!
+      const after = backward.get(historyEventId(change))
       builds.set(op.value, {
         branch: 'public',
         buildId: op.value,
         title: null,
         date: change.date,
-        configuration,
-        unresolvedReason: configuration
-          ? null
-          : (after?.reason ??
-            before.reason ??
-            'The public configuration has no depot manifests.'),
+        ...reconcileEvidence(before, after),
       })
     }
   }
   return [...builds.values()]
+}
+
+function reconcileEvidence(
+  before: ConfigurationEvidence,
+  after: ConfigurationEvidence = {
+    configuration: null,
+    reason: null,
+    failure: null,
+  },
+) {
+  // Independent starting evidence must not conceal a failure observed while
+  // validating this event from the other direction. Inherited blockers alone
+  // do not invalidate configurations independently proven before/after them.
+  const failure =
+    before.failure ??
+    after.failure ??
+    configurationDisagreement(before.configuration, after.configuration)
+  if (failure) return { configuration: null, unresolvedReason: failure }
+  const trustedAfter = after.contestedAnchor
+    ? { configuration: null, reason: after.contestedAnchor }
+    : after
+  const configuration = before.configuration ?? trustedAfter.configuration
+  return {
+    configuration,
+    unresolvedReason: configuration
+      ? null
+      : (trustedAfter.reason ??
+        before.reason ??
+        'The public configuration has no depot manifests.'),
+  }
+}
+
+function configurationDisagreement(
+  before: GameBuild['configuration'],
+  after: GameBuild['configuration'],
+) {
+  return before && after && JSON.stringify(before) !== JSON.stringify(after)
+    ? configurationConflict
+    : null
 }
 
 function reconstructForwards(
@@ -83,51 +130,88 @@ function reconstructForwards(
   anchors: ReadonlyMap<string, HistoryAnchor>,
 ) {
   const configurations = new Map<string, ConfigurationEvidence>()
+  const contestedAnchors = new Map<string, string>()
   let state = new PublicConfiguration(false)
   let previous: string | null = null
   for (const change of changes) {
-    if (
-      change.baseline ||
-      previous === null ||
-      !edges.has(`${previous}:${change.changeId}`)
-    )
-      state = new PublicConfiguration(change.baseline)
-    previous = change.changeId
-    const relevant = change.operations.filter(
-      ({ branch }) => branch === null || branch === 'public',
-    )
-    for (const op of relevant) state.apply(op)
+    const id = historyEventId(change)
+    const gap = previous !== null && !edges.has(`${previous}:${id}`)
+    if (change.baseline || previous === null || gap)
+      state = new PublicConfiguration(change.baseline, gap)
+    previous = id
+    const failure = state.applyChange(change.operations)
     // A changelist is atomic, even when its buildid precedes depot changes.
-    configurations.set(change.changeId, {
+    const evidence: ConfigurationEvidence = {
       configuration: state.snapshot(change.changeId),
       reason: state.reason,
-    })
-    // An established configuration can also seed subsequent connected imports.
-    const anchor = anchors.get(change.changeId)
-    if (anchor) state = PublicConfiguration.fromAnchor(anchor)
+      failure,
+    }
+    configurations.set(id, evidence)
+    const anchor = anchors.get(id)
+    if (!anchor) continue
+    const checked = assessAnchor(change, anchor, state)
+    if ('failure' in checked) {
+      evidence.failure = checked.failure
+      state.reason = checked.failure
+      contestedAnchors.set(id, checked.failure)
+    } else {
+      state = checked.state
+    }
   }
-  return configurations
+  return { configurations, contestedAnchors }
+}
+
+function assessAnchor(
+  change: HistoryChange,
+  anchor: HistoryAnchor,
+  replayed: PublicConfiguration,
+): { state: PublicConfiguration } | { failure: string } {
+  const unreadable = ({ key, branch }: HistoryOperation) =>
+    (branch === null || branch === 'public') &&
+    (key === 'unsupported' || key === 'invalid')
+  // Unknown changes can obstruct a rewind without disputing the snapshot.
+  // Check known leaves, but don't infer record emptiness without all fields.
+  const operations = change.operations.some(unreadable)
+    ? change.operations.filter(
+        (op) =>
+          !unreadable(op) &&
+          op.key !== 'membership' &&
+          op.key !== 'empty-record',
+      )
+    : change.operations
+  const { failure } = PublicConfiguration.fromAnchor(anchor).rewind({
+    ...change,
+    operations,
+  })
+  if (failure) return { failure }
+  const state = PublicConfiguration.fromAnchor(anchor)
+  return replayed.conflictsWith(state)
+    ? { failure: configurationConflict }
+    : { state }
 }
 
 function reconstructBackwards(
   changes: HistoryChange[],
   edges: ReadonlySet<string>,
   anchors: ReadonlyMap<string, HistoryAnchor>,
+  contestedAnchors: ReadonlyMap<string, string>,
 ) {
   const configurations = new Map<string, ConfigurationEvidence>()
   let backward: PublicConfiguration | null = null
+  let contestedAnchor: string | undefined
   let next: string | null = null
   for (const change of changes.toReversed()) {
-    if (next !== null && !edges.has(`${change.changeId}:${next}`))
-      backward = null
-    next = change.changeId
-    const anchor = anchors.get(change.changeId)
-    if (anchor) backward = PublicConfiguration.fromAnchor(anchor)
+    const id = historyEventId(change)
+    if (next !== null && !edges.has(`${id}:${next}`)) backward = null
+    next = id
+    const anchor = anchors.get(id)
+    if (anchor) {
+      backward = PublicConfiguration.fromAnchor(anchor)
+      contestedAnchor = contestedAnchors.get(id)
+    }
     if (!backward) continue
-    configurations.set(change.changeId, {
-      configuration: backward.rewind(change),
-      reason: backward.reason,
-    })
+    // A disputed snapshot can expose a disagreement but cannot settle a build.
+    configurations.set(id, { ...backward.rewind(change), contestedAnchor })
   }
   return configurations
 }
@@ -139,10 +223,12 @@ class PublicConfiguration {
   private buildId: string | null = null
   reason: string | null
 
-  constructor(baseline: boolean) {
+  constructor(baseline: boolean, gap = false) {
     this.reason = baseline
       ? null
-      : 'More connected history or a current saved page matching Steam metadata is needed to establish the public depot configuration.'
+      : gap
+        ? 'A coverage gap prevents reconstruction. Import connected history or a matching Steam snapshot.'
+        : 'Missing starting evidence: import a complete baseline or a current saved page matching Steam metadata.'
   }
 
   static fromAnchor(anchor: HistoryAnchor) {
@@ -153,38 +239,80 @@ class PublicConfiguration {
     return state
   }
 
-  rewind(change: HistoryChange): GameBuild['configuration'] {
+  conflictsWith(anchor: PublicConfiguration) {
+    return (
+      this.reason === null &&
+      (this.buildId !== anchor.buildId ||
+        JSON.stringify(this.publicDepots()) !==
+          JSON.stringify(anchor.publicDepots()))
+    )
+  }
+
+  rewind(change: HistoryChange): ConfigurationEvidence {
     const configuration = this.snapshot(change.changeId)
-    const relevant = change.operations.filter(
-      ({ branch }) => branch === null || branch === 'public',
+    const branchAdded = change.operations.some(
+      (op) =>
+        op.key === 'branch' && op.branch === 'public' && op.operation === 'add',
     )
     // Validate the after-values while undoing the entire atomic changelist.
     // Never borrow manifests from another branch.
-    for (const op of relevant.toReversed())
-      this.apply({
-        ...op,
-        old: op.value,
-        value: op.old,
-        operation:
-          op.operation === 'add'
-            ? 'remove'
-            : op.operation === 'remove'
-              ? 'add'
-              : 'change',
-      })
-    return this.reason === null ? configuration : null
+    const failure = this.applyChange(
+      change.operations
+        .filter((op) => !(op.key === 'branch' && op.operation === 'add'))
+        .toReversed()
+        .map((op) => ({
+          ...op,
+          old: op.value,
+          value: op.old,
+          operation:
+            op.operation === 'add'
+              ? 'remove'
+              : op.operation === 'remove'
+                ? 'add'
+                : 'change',
+        })),
+    )
+    const reason = this.reason
+    // Crossing branch creation ends older public evidence, but is not a
+    // contradiction in the configuration just validated after that creation.
+    if (branchAdded)
+      this.reason = 'The public branch did not exist before this event.'
+    return {
+      configuration: reason === null ? configuration : null,
+      reason,
+      failure,
+    }
   }
 
-  apply(op: HistoryOperation) {
-    if (op.key === 'unsupported') {
-      this.reason =
-        'An unsupported depot change prevents reliable reconstruction.'
+  applyChange(operations: HistoryOperation[]) {
+    const before = this.reason
+    const relevant = operations.filter(
+      ({ branch }) => branch === null || branch === 'public',
+    )
+    // Structural removals wrap their field removals. Validate the fields before
+    // dropping membership, in either replay direction, within one atomic event.
+    const removals = relevant.filter(
+      (op) => op.key === 'membership' && op.operation === 'remove',
+    )
+    for (const op of relevant) {
+      if (!removals.includes(op)) this.apply(op)
+    }
+    for (const op of removals) this.apply(op)
+    return before === null ? this.reason : null
+  }
+
+  private apply(op: HistoryOperation) {
+    // An unestablished/default-null state is not a trusted old value. Preserve
+    // missing-evidence diagnostics instead of inventing an old/new contradiction.
+    if (this.reason !== null) return
+    if (op.key === 'unsupported' || op.key === 'invalid') {
+      this.reason = unsupportedReason(op)
       return
     }
     if (op.key === 'buildid') {
-      if (this.reason === null && op.old !== this.buildId)
+      if (op.old !== this.buildId)
         this.reason =
-          'History values do not connect. Import more complete history.'
+          'Contradictory public build old/new values in connected history.'
       this.buildId = op.value
       return
     }
@@ -194,24 +322,63 @@ class PublicConfiguration {
       return
     }
     if (op.depotId === null) return
-    const depot = this.depots.get(op.depotId) ?? emptyDepot(op.depotId)
+    this.applyDepot(op, op.depotId)
+  }
+
+  private applyDepot(op: HistoryOperation, depotId: number) {
+    const depot = this.depots.get(depotId) ?? emptyDepot(depotId)
+    if (
+      op.key === 'empty-record' ||
+      (op.key === 'membership' && op.operation === 'remove')
+    ) {
+      if (!isEmptyDepot(depot)) {
+        this.reason = `Contradictory empty depot record for depot ${op.depotId}: known manifests or metadata are populated.`
+        return
+      }
+      if (op.operation === 'remove') this.depots.delete(depotId)
+      else this.depots.set(depotId, depot)
+      return
+    }
     if (!applyDepotChange(depot, op))
-      this.reason =
-        'Depot history values do not connect or contain unsupported metadata.'
-    if (op.key === 'membership' && op.operation === 'remove')
-      this.depots.delete(op.depotId)
-    else this.depots.set(op.depotId, depot)
+      this.reason = `Contradictory depot old/new values for depot ${op.depotId}, field ${op.key}.`
+    this.depots.set(depotId, depot)
   }
 
   snapshot(changeId: string): GameBuild['configuration'] {
     if (this.reason !== null) return null
-    const depots = [...this.depots.values()].flatMap((depot) =>
-      depot.manifestId === null
-        ? []
-        : [{ ...depot, manifestId: depot.manifestId }],
-    )
+    const depots = this.publicDepots()
     return depots.length ? { changeId, depots } : null
   }
+
+  private publicDepots() {
+    return [...this.depots.values()]
+      .flatMap((depot) =>
+        depot.manifestId === null
+          ? []
+          : [{ ...depot, manifestId: depot.manifestId }],
+      )
+      .sort((a, b) => a.depotId - b.depotId)
+  }
+}
+
+function unsupportedReason(op: HistoryOperation) {
+  const problem =
+    op.key === 'invalid'
+      ? 'Malformed or missing required values'
+      : 'Unsupported relevant structure'
+  const field = op.sourceKey ?? 'legacy unknown field (re-import source HTML)'
+  return `${problem}: ${field} (branch ${op.branch ?? 'none'}, depot ${op.depotId ?? 'none'}).`
+}
+
+function isEmptyDepot(depot: WorkingDepot) {
+  return (
+    depot.manifestId === null &&
+    depot.platform === null &&
+    depot.language === null &&
+    depot.dlcAppId === null &&
+    depot.sharedAppId === null &&
+    !depot.sharedInstall
+  )
 }
 
 function applyDepotChange(depot: WorkingDepot, op: HistoryOperation): boolean {

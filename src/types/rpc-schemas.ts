@@ -7,7 +7,7 @@ import {
 } from './schemas.ts'
 import { AVAILABLE_UPDATE_BATCH_SIZE } from './available-updates.ts'
 import { downloadHistorySchema } from './download-history.ts'
-import { buildHistorySchema } from './build-history.ts'
+import { buildHistorySchema, historicalDepotsSchema } from './build-history.ts'
 import {
   coldClientConfigurationWarnings,
   coldClientDependencyIdSchema,
@@ -192,10 +192,14 @@ const manifestTargetSchema = strict({
   depotId: steamIdSchema,
   manifestId: manifestIdSchema,
 })
+const depotTargetsFields = {
+  manifestTargets: z.array(manifestTargetSchema).optional(),
+  historicalDepots: historicalDepotsSchema.optional(),
+}
 const operationRequestFields = {
   appId: steamIdSchema,
   desiredDepotIds: uniqueSteamIdsSchema,
-  manifestTargets: z.array(manifestTargetSchema).optional(),
+  ...depotTargetsFields,
 }
 const operationKindSchema = z.enum(['download', 'reconcile', 'repair'])
 const operationPhaseSchema = z.enum([
@@ -208,6 +212,7 @@ const operationPhaseSchema = z.enum([
 ])
 const operationErrorKindSchema = z.enum([
   'planning',
+  'historical-target',
   'unavailable-resource',
   'insufficient-space',
   'steam',
@@ -346,6 +351,8 @@ const summaryFields = {
 const depotBaseFields = {
   depotId: steamIdSchema,
   metadataSource: z.enum(['public', 'installed']).optional(),
+  metadataAppId: steamIdSchema.optional(),
+  shared: z.boolean().optional(),
   mountIndex: z.number().int().nonnegative(),
   ownerAppId: steamIdSchema,
   ownerAppName: z.string().nullable(),
@@ -537,7 +544,7 @@ const rpcRequestSchemas = {
     appId: steamIdSchema,
     installPath: z.string(),
     depotIds: uniqueSteamIdsSchema.min(1),
-    manifestTargets: z.array(manifestTargetSchema).optional(),
+    ...depotTargetsFields,
   }),
   queueDepotUpdate: strict({
     ...operationRequestFields,

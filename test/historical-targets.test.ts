@@ -292,6 +292,37 @@ test('saved historical drafts reject changed or missing depot metadata without d
   expect(() => validate(app())).not.toThrow()
 })
 
+test('manual edits cannot leave historical overrides in a normal draft', () => {
+  setActivePinia(createPinia())
+  const drafts = useDepotOperationDraftStore()
+  const known = build()
+  const targets = historicalTargets(app(), selected, known)
+  drafts.setHistoricalTargets(APP_ID, selected, targets, known)
+  drafts.editDepotIds(APP_ID, [...selected])
+  expect(drafts.get(APP_ID)?.historicalBuild?.buildId).toBe(known.buildId)
+
+  drafts.editDepotIds(APP_ID, [selected[0]!])
+  expect(drafts.get(APP_ID)).toEqual({
+    depotIds: [selected[0]!],
+    manifestTargets: [],
+  })
+
+  const manual = { depotId: selected[0]!, manifestId: '900' }
+  drafts.setHistoricalTargets(APP_ID, selected, targets, known)
+  drafts.setManifestTarget(APP_ID, selected, manual)
+  expect(drafts.get(APP_ID)).toEqual({
+    depotIds: selected,
+    manifestTargets: [manual],
+  })
+
+  drafts.setHistoricalTargets(APP_ID, selected, targets, known)
+  drafts.removeManifestTarget(APP_ID, selected[0]!)
+  expect(drafts.get(APP_ID)).toEqual({
+    depotIds: selected,
+    manifestTargets: [],
+  })
+})
+
 test('historical draft validation rejects incomplete or altered targets and newly hidden installed removals', () => {
   const known = build()
   const current = app()
@@ -322,7 +353,9 @@ test('historical draft validation rejects incomplete or altered targets and newl
 
 test('historical target strings reach preview, durable queue restart and committed pinned depot records without current-manifest fallback', async () => {
   fixture = await setupDownloadQueue()
-  const targets = historicalTargets(app(), selected, build())
+  const known = build()
+  const targets = historicalTargets(app(), selected, known)
+  const historicalDepots = known.configuration!.depots
   const steam = {
     getProductInfoWithDlc: async () => products('42'),
     reconcileApplication: successfulReconciliation,
@@ -347,6 +380,7 @@ test('historical target strings reach preview, durable queue restart and committ
     appId: APP_ID,
     desiredDepotIds: selected,
     manifestTargets: targets,
+    historicalDepots,
   })
   expect(
     preview.depots
@@ -366,6 +400,7 @@ test('historical target strings reach preview, durable queue restart and committ
       installPath: fixture.installPath,
       depotIds: selected,
       manifestTargets: targets,
+      historicalDepots,
       createdAt: 1,
     },
     true,
@@ -377,6 +412,9 @@ test('historical target strings reach preview, durable queue restart and committ
   )
   expect(restarted.getApplicationQueueItems()[0]?.manifestTargets).toEqual(
     targets,
+  )
+  expect(restarted.getApplicationQueueItems()[0]?.historicalDepots).toEqual(
+    historicalDepots,
   )
   const restored = new DownloadQueueCoordinator(steam, restarted)
   await restored.startPending()
@@ -396,4 +434,78 @@ test('historical target strings reach preview, durable queue restart and committ
       .map((target) => ({ ...target, pinned: true }))
       .sort((a, b) => a.depotId - b.depotId),
   )
+})
+
+test('compatibility changes while a historical install is queued prevent staging after restart', async () => {
+  fixture = await setupDownloadQueue()
+  const known = build()
+  fixture.database.appendApplicationQueueItem(
+    {
+      id: 'historical-drift',
+      appId: APP_ID,
+      kind: 'download',
+      installPath: fixture.installPath,
+      depotIds: selected,
+      manifestTargets: historicalTargets(app(), selected, known),
+      historicalDepots: known.configuration!.depots,
+      createdAt: 1,
+    },
+    true,
+  )
+  fixture.database.close()
+  restarted = await KalamataDatabase.open(
+    fixture.root,
+    join(import.meta.dir, '../src/db/migrations'),
+  )
+  const fresh = products(DEPOTS[1].manifestId, 'linux')
+  let staged = false
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => fresh,
+      reconcileApplication(options) {
+        staged = true
+        return successfulReconciliation(options)
+      },
+    },
+    restarted,
+  )
+  await queue.startPending()
+  await waitForTerminal(queue)
+  expect(queue.getOperationState()).toMatchObject({
+    status: 'failed',
+    error: { kind: 'historical-target' },
+  })
+  expect(staged).toBe(false)
+  expect(restarted.getInstalls(APP_ID)).toEqual([])
+})
+
+test('base history cannot remove installed DLC published by a separate Steam product', async () => {
+  fixture = await setupDownloadQueue()
+  for (const depot of DEPOTS) await install(fixture, depot)
+  const known = build()
+  const historicalDepots = known.configuration!.depots.slice(0, 1)
+  known.configuration!.depots = historicalDepots
+  const current = await normalizeAppDetails(products(), fixture.database)
+  expect(() => historicalTargets(current, selected, known)).toThrow(
+    'outside the base app history',
+  )
+  const [baseDepot] = historicalDepots
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: successfulReconciliation,
+    },
+    fixture.database,
+  )
+  await expect(
+    queue.previewApplicationOperation({
+      appId: APP_ID,
+      desiredDepotIds: [baseDepot!.depotId],
+      manifestTargets: [
+        { depotId: baseDepot!.depotId, manifestId: baseDepot!.manifestId },
+      ],
+      historicalDepots,
+    }),
+  ).rejects.toThrow("cannot be removed using the base app's build history")
+  expect(fixture.database.getInstalls(APP_ID)).toHaveLength(2)
 })

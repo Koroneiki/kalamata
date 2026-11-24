@@ -170,6 +170,7 @@ export const applicationQueueItems = sqliteTable(
     installPath: text('install_path').notNull(),
     position: integer('position').notNull(),
     createdAt: integer('created_at').notNull(),
+    historicalDepots: text('historical_depots'),
   },
   (table) => [
     unique('application_queue_items_app_id_unique').on(table.appId),

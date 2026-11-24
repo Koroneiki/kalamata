@@ -4,7 +4,11 @@ import {
   steamIdStringSchema,
 } from '../../../types/schemas.ts'
 import type { ProductInfo } from '../../steam/types.ts'
-import type { HistoryChange, HistoryAnchor } from './model.ts'
+import {
+  historyEventId,
+  type HistoryChange,
+  type HistoryAnchor,
+} from './model.ts'
 
 const depotSchema = z
   .looseObject({
@@ -52,11 +56,16 @@ export function createHistoryAnchor(
 ): HistoryAnchor | null {
   if (product.missingToken || !('depots' in product.appinfo)) return null
   const revision = String(product.changenumber)
-  const changeId =
+  const matches = changes.filter((change) => change.changeId === revision)
+  // A header revision describes the end of this page. Without that provenance,
+  // a reused changelist number cannot identify which dated event Steam matches.
+  const change =
     currentChangeId === revision
-      ? changes.at(-1)?.changeId
-      : changes.find((change) => change.changeId === revision)?.changeId
-  if (!changeId) return null
+      ? changes.at(-1)
+      : matches.length === 1
+        ? matches[0]
+        : null
+  if (!change) return null
   const parsed = productDepotsSchema.safeParse(product.appinfo.depots)
   if (!parsed.success) return null
   const depots: HistoryAnchor['depots'] = []
@@ -72,7 +81,8 @@ export function createHistoryAnchor(
     })
   }
   return {
-    changeId,
+    changeId: change.changeId,
+    eventId: historyEventId(change),
     buildId: parsed.data.branches.public.buildid,
     depots: depots.sort((a, b) => a.depotId - b.depotId),
   }

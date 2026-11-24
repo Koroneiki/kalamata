@@ -10,6 +10,7 @@ const filesystemErrorSchema = z.object({ code: z.string() })
 
 export type ApplicationTransactionErrorKind =
   | 'planning'
+  | 'historical-target'
   | 'unavailable-resource'
   | 'insufficient-space'
   | 'steam'

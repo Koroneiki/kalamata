@@ -1,0 +1,1 @@
+ALTER TABLE `application_queue_items` ADD `historical_depots` text;

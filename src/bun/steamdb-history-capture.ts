@@ -1,11 +1,19 @@
 import { steamIdSchema } from '../types/schemas.ts'
 
-export function steamDbHistoryCaptureScript(appId: number) {
+export function steamDbHistoryCaptureScript(
+  appId: number,
+  captureToken: string,
+) {
   const path = `/app/${steamIdSchema.parse(appId)}/history/`
   const url = `https://steamdb.info${path}?filterkey=2`
   // This runs in the sandboxed remote page, not in Kalamata's privileged webview.
   return `(() => {
-    if (window !== window.top) return;
+    // Keep the host-issued capability in this closure and do not set up any
+    // callbacks on verification/login documents or subframes.
+    const page = window.location;
+    if (window !== window.top || page.origin !== 'https://steamdb.info' ||
+        page.pathname !== ${JSON.stringify(path)}) return;
+    const captureToken = ${JSON.stringify(captureToken)};
     let sent = false;
     const capture = () => {
       if (sent || document.readyState !== 'complete' || location.origin !== 'https://steamdb.info' ||
@@ -49,7 +57,7 @@ export function steamDbHistoryCaptureScript(appId: number) {
         history.outerHTML + '</body></html>';
       sent = true;
       observer.disconnect();
-      window.__electrobunSendToHost({ type: 'steamdb-history', url: location.origin + location.pathname + location.search, html });
+      window.__electrobunSendToHost({ type: 'steamdb-history', captureToken, url: location.origin + location.pathname + location.search, html });
     };
     const observer = new MutationObserver(capture);
     observer.observe(document, { childList: true, subtree: true, attributes: true });

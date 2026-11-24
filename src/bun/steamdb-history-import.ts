@@ -1,4 +1,5 @@
 import type { EventEmitter } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import type {
   BrowserView,
   BrowserWindow,
@@ -44,6 +45,7 @@ export class SteamDbHistoryImporter {
       return existing.promise
     }
     const url = `https://steamdb.info/app/${appId}/history/?filterkey=2`
+    const captureToken = randomUUID()
     const window = this.createWindow({
       title:
         'Import SteamDB history — complete verification if shown; close to cancel',
@@ -57,7 +59,7 @@ export class SteamDbHistoryImporter {
         'https://steamcommunity.com/openid/*',
         'https://challenges.cloudflare.com/*',
       ]),
-      preload: steamDbHistoryCaptureScript(appId),
+      preload: steamDbHistoryCaptureScript(appId, captureToken),
     })
     const { promise, resolve, reject } = Promise.withResolvers<string | null>()
     const messageSchema = z.object({
@@ -65,6 +67,8 @@ export class SteamDbHistoryImporter {
         detail: z.strictObject({
           type: z.literal('steamdb-history'),
           url: z.literal(url),
+          // The URL in a host message is not native sender metadata.
+          captureToken: z.literal(captureToken),
           html: z.string().min(1),
         }),
       }),

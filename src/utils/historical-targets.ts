@@ -5,6 +5,10 @@ import type {
   DepotManifestTarget,
   EligibleAppDepot,
 } from '../types/rpc'
+import {
+  canRemoveDuringHistoricalInstall,
+  matchesHistoricalDepot,
+} from './historical-depots.ts'
 
 export function historicalTargets(
   app: AppDetails,
@@ -35,16 +39,14 @@ export function historicalTargets(
     app.installedDepotIds.some(
       (id) =>
         !targets.some(({ depotId }) => depotId === id) &&
-        !app.depots.some(
-          (depot) =>
-            depot.depotId === id &&
-            depot.eligible &&
-            depot.metadataSource !== 'installed',
+        !canRemoveDuringHistoricalInstall(
+          app.appId,
+          app.depots.find((depot) => depot.depotId === id),
         ),
     )
   )
     throw new Error(
-      'Historical installation cannot silently remove hidden or ineligible installed depots.',
+      'Historical installation cannot silently remove installed depots outside the base app history or current eligibility.',
     )
   return targets
 }
@@ -100,24 +102,8 @@ export function historicalDepotSupported(
   return Boolean(
     current?.eligible &&
     current.metadataSource !== 'installed' &&
-    historical.sharedAppId === null &&
-    !historical.sharedInstall &&
-    current.ownerAppId === (historical.dlcAppId ?? appId) &&
-    current.group === (historical.dlcAppId === null ? 'Base Game' : 'DLC') &&
-    normalizeRestriction(current.platform) ===
-      normalizeRestriction(historical.platform) &&
-    normalizeRestriction(current.language) ===
-      normalizeRestriction(historical.language),
+    matchesHistoricalDepot(appId, current, historical),
   )
-}
-
-function normalizeRestriction(value: string | null) {
-  return (value ?? '')
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .sort()
-    .join(',')
 }
 
 export async function prepareHistoricalTargets(

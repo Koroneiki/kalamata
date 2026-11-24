@@ -23,6 +23,7 @@ import type {
 import { readBuildHistorySelection } from '../src/bun/import-build-history'
 import { createHistoryAnchor } from '../src/backend/apps/build-history/anchor'
 import type { HistoryAnchor } from '../src/backend/apps/build-history/model'
+import { historyEventId } from '../src/backend/apps/build-history/model'
 import type { ProductInfo } from '../src/backend/steam/types'
 import { buildHistoryImportOutcome } from '../src/utils/build-history-import'
 
@@ -50,7 +51,7 @@ async function root() {
 function resolve(history: HistoryChange[]) {
   return replayHistory({
     changes: history,
-    slices: [history.map(({ changeId }) => changeId)],
+    slices: [history.map(historyEventId)],
   })
 }
 function op(
@@ -167,7 +168,7 @@ test.each(['added', 'removed'])(
     const replay = (changes: HistoryChange[]) =>
       replayHistory({
         changes,
-        slices: [changes.map(({ changeId }) => changeId)],
+        slices: [changes.map(historyEventId)],
         anchors: [anchor],
       })
     expect(replay(parsed.changes)).toEqual(replay(original.changes))
@@ -182,7 +183,6 @@ test.each([
   '<li class="diff-removed"><span><i>Depot 2379782 gid:</i><del>123</del></span></li>',
   '<li class="diff-modified"><span><i>Depot 2379782 gid:</i><del></del><ins></ins></span></li>',
   '<li class="diff-added"><span><i>Depot 2379782 gid:</i></span></li>',
-  '<li class="diff-added"><span><i>Depot 2379782 config/mystery:</i><ins></ins></span></li>',
   '<li><span>Changed <span class="branch-name">public</span> branch<ul class="app-history"><li class="diff-added"><span><i>Depot 2379782 gid:</i><ins></ins></span></li></ul></span></li>',
 ])(
   'unknown, malformed and branch-scoped depot evidence is not ignored: %s',
@@ -195,7 +195,7 @@ test.each([
     )!
     const builds = replayHistory({
       changes: parsed.changes,
-      slices: [parsed.changes.map(({ changeId }) => changeId)],
+      slices: [parsed.changes.map(historyEventId)],
       anchors: [anchor],
     })
     expect(builds).toHaveLength(2)
@@ -212,7 +212,7 @@ test('partial history resolves from matching current metadata and carries depots
   )!
   const builds = replayHistory({
     changes,
-    slices: [changes.map(({ changeId }) => changeId)],
+    slices: [changes.map(historyEventId)],
     anchors: [anchor],
   })
   expect(builds.map(({ buildId }) => buildId)).toEqual(['16541019', '17459173'])
@@ -282,12 +282,16 @@ test('snapshot replay stops at disconnected, contradictory and unsupported evide
   ]
   const anchor = {
     changeId: '3',
+    eventId: historyEventId(history[2]!),
     buildId: '300',
     depots: [depotState(1, '30')],
   }
   const disconnected = replayHistory({
     changes: history,
-    slices: [['1'], ['2', '3']],
+    slices: [
+      [historyEventId(history[0]!)],
+      history.slice(1).map(historyEventId),
+    ],
     anchors: [anchor],
   })
   expect(disconnected.map((build) => !!build.configuration)).toEqual([
@@ -303,7 +307,7 @@ test('snapshot replay stops at disconnected, contradictory and unsupported evide
     expect(
       replayHistory({
         changes,
-        slices: [['1', '2', '3']],
+        slices: [changes.map(historyEventId)],
         anchors: [anchor],
       }).map((build) => !!build.configuration),
     ).toEqual([false, false, true])
@@ -331,6 +335,7 @@ test('backward reconstruction freezes releases and reverses metadata, depot addi
   ]
   const anchor = {
     changeId: '3',
+    eventId: historyEventId(history[2]!),
     buildId: '200',
     depots: [
       { ...depotState(1, '20'), language: 'english' },
@@ -339,7 +344,7 @@ test('backward reconstruction freezes releases and reverses metadata, depot addi
   }
   const builds = replayHistory({
     changes: history,
-    slices: [['1', '2', '3', '4']],
+    slices: [history.map(historyEventId)],
     anchors: [anchor],
   })
   expect(builds.map((build) => !!build.configuration)).toEqual([
@@ -485,6 +490,7 @@ test('atomic snapshots freeze first occurrences; later manifests, metadata, addi
     change('4', [
       op('gid', 2, '20', null),
       op('membership', 3, null, null, null),
+      op('gid', 3, '30', null),
     ]),
     change('5', [op('buildid', null, '200', '100')]),
     change('6', [op('buildid', null, '100', '300')]),
@@ -511,8 +517,8 @@ test('missing baseline, disconnected intervals and unknown relevant changes rema
   const disconnected = replayHistory({
     changes,
     slices: [
-      [changes[0]!.changeId],
-      changes.slice(1).map(({ changeId }) => changeId),
+      [historyEventId(changes[0]!)],
+      changes.slice(1).map(historyEventId),
     ],
   })
   expect(disconnected[0]!.configuration).not.toBeNull()
@@ -524,11 +530,9 @@ test('missing baseline, disconnected intervals and unknown relevant changes rema
     'Depot 3493541 download:',
     'Depot 3493541 config/mystery:',
   )
-  expect(
-    resolve(parseHistoryHtml(appId, modified).changes).every(
-      (build) => !build.configuration,
-    ),
-  ).toBe(true)
+  expect(resolve(parseHistoryHtml(appId, modified).changes)).toEqual(
+    resolve(changes),
+  )
 })
 
 test('importing an earlier public occurrence corrects a previously resolved later snapshot', async () => {
@@ -538,6 +542,7 @@ test('importing an earlier public occurrence corrects a previously resolved late
   )
   const later = page(['39313188'])
     .replace('39313188', '49313188')
+    .replace('2026-09-29T15:59:12Z', '2026-09-30T15:59:12Z')
     .replaceAll('3423371049532759875', '9999999999999999999')
   await service.importHtml(appId, later)
   expect(
@@ -645,6 +650,29 @@ test('refresh clears cached titles when the feed has no patch title', async () =
   expect(
     (await new BuildHistoryService(directory).list(appId))[0]?.title,
   ).toBeNull()
+})
+
+test('a pending RSS request does not block reading and importing known saved HTML', async () => {
+  const feed = Promise.withResolvers<string>()
+  const started = Promise.withResolvers<void>()
+  const service = new BuildHistoryService(await root(), () => {
+    started.resolve()
+    return feed.promise
+  })
+  const saved = await service.importHtml(appId, sample)
+  const refreshing = service.refresh(appId)
+  try {
+    await started.promise
+    expect(await service.list(appId)).toEqual(saved)
+    const imported = await service.importHtml(appId, sample)
+    expect(imported.every(({ configuration }) => configuration !== null)).toBe(
+      true,
+    )
+  } finally {
+    feed.resolve(rss('12345678'))
+    await refreshing
+  }
+  expect(await service.list(appId)).toHaveLength(saved.length + 1)
 })
 
 test('invalid storage is never treated as empty or overwritten; failed writes do not publish success', async () => {

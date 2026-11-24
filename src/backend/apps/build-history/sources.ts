@@ -4,7 +4,13 @@ import {
   manifestIdSchema,
   steamIdStringSchema,
 } from '../../../types/schemas.ts'
-import type { HistoryChange, HistoryOperation } from './model.ts'
+import {
+  historyEventId,
+  type HistoryChange,
+  type HistoryOperation,
+  type HistoryOperationValues,
+} from './model.ts'
+import { orderHistory } from './coverage.ts'
 
 type RawHistoryOperation = Omit<HistoryOperation, 'key'> & { key: string }
 
@@ -17,19 +23,22 @@ const supportedKeys = [
   'sharedinstall',
   'buildid',
 ] as const
-const ignoredKeys = new Set([
-  'size',
-  'maxsize',
-  'download',
-  'name',
-  'timeupdated',
-  'timebuildupdated',
-  'description',
-  'privatebranches',
-  'baselanguages',
-])
+type HistoryScope = {
+  branch: string | null
+  depotId: number | null
+  inDepots: boolean
+}
+type HistoryMarkup = {
+  hasChildren: boolean
+  incompleteTextDiff: boolean
+  ambiguousValues: boolean
+}
 
-export function parseHistoryHtml(appId: number, html: string) {
+export function parseHistoryHtml(
+  appId: number,
+  html: string,
+  legacyInlineValues?: Map<HistoryOperation, HistoryOperationValues>,
+) {
   // htmlparser2 builds an inert tree: no browser, scripts, assets or URL requests.
   const $ = load(html, { xml: { xmlMode: false, withEndIndices: true } })
   const identity = $('link[rel="canonical"]')
@@ -61,69 +70,21 @@ export function parseHistoryHtml(appId: number, html: string) {
     let addedDepots = false
     const visit = (
       items: ReturnType<typeof node.children>,
-      branch: string | null,
-      depotId: number | null,
-      inDepots: boolean,
+      scope: HistoryScope,
     ) => {
       items.each((_, item) => {
-        const original = $(item)
-        const own = original.clone()
-        own.find('ul, svg').remove()
-        const label = own.text().replace(/\s+/gu, ' ').trim()
-        const heading = own
-          .find('i')
-          .not('.history-icon, .muted')
-          .first()
-          .text()
-          .trim()
-          .replace(/:$/u, '')
-        const nextInDepots = inDepots || heading === 'Depots'
-        if (!nextInDepots) return
-        if (heading === 'Depots' && /^Added\b/u.test(label)) addedDepots = true
-        const branchName = own.find('.branch-name').text().trim()
-        const nextBranch = branchName || branch
-        const depotMatch = heading.match(/^Depot (\d+)(?:\s+(.+))?$/u)
-        const nextDepotId = depotMatch
-          ? steamIdStringSchema.parse(depotMatch[1])
-          : depotId
-        const operation =
-          original.hasClass('diff-added') || /^Added\b/u.test(label)
-            ? 'add'
-            : original.hasClass('diff-removed') || /^Removed\b/u.test(label)
-              ? 'remove'
-              : 'change'
-        let key = depotMatch?.[2] ?? heading
-        if (branchName) key = 'branch'
-        else if (depotMatch && !depotMatch[2]) key = 'membership'
-        if (key === 'Depots' && operation === 'remove') key = 'unsupported'
-        if (key && key !== 'Depots' && !ignoredKeys.has(key)) {
-          operations.push(
-            ...parseOperation({
-              branch: nextBranch,
-              depotId: nextDepotId,
-              key,
-              operation,
-              old: readHistoryValue(own, 'del, .del'),
-              value: readHistoryValue(own, 'ins, .ins'),
-            }),
-          )
-        } else if (!key) {
-          operations.push({
-            branch: nextBranch,
-            depotId: nextDepotId,
-            key: 'unsupported',
-            operation,
-            old: null,
-            value: null,
-          })
-        }
-        const lists = original
-          .children('ul.app-history')
-          .add(original.children('span').children('ul.app-history'))
-        visit(lists.children('li'), nextBranch, nextDepotId, nextInDepots)
+        const parsed = parseHistoryItem($(item), scope, legacyInlineValues)
+        if (!parsed) return
+        if (parsed.baseline) addedDepots = true
+        operations.push(...parsed.operations)
+        visit(parsed.children, parsed.scope)
       })
     }
-    visit(node.children('ul.app-history').children('li'), null, null, false)
+    visit(node.children('ul.app-history').children('li'), {
+      branch: null,
+      depotId: null,
+      inDepots: false,
+    })
     changes.push({
       changeId,
       date,
@@ -139,15 +100,16 @@ export function parseHistoryHtml(appId: number, html: string) {
     })
   })
   changes.reverse()
-  if (
-    new Set(changes.map(({ changeId }) => changeId)).size !== changes.length ||
-    changes.some(
-      (change, index) =>
-        index > 0 &&
-        BigInt(change.changeId) <= BigInt(changes[index - 1]!.changeId),
-    )
-  )
-    throw new Error('Unsupported history ordering.')
+  const unique = new Map<string, HistoryChange>()
+  for (const change of changes) {
+    const id = historyEventId(change)
+    const previous = unique.get(id)
+    if (previous && JSON.stringify(previous) !== JSON.stringify(change))
+      throw new Error(`Conflicting history for event ${id}.`)
+    unique.set(id, change)
+  }
+  const events = [...unique.values()]
+  orderHistory(events, [events.map(historyEventId)])
   // Only the latest unfiltered/depot-filtered page covers the interval from its
   // newest panel to the header's app revision. A permalink or narrower filter does not.
   const source = $('#js-skip-main').attr('href')
@@ -170,7 +132,134 @@ export function parseHistoryHtml(appId: number, html: string) {
     BigInt(parsedRevision.data) >= BigInt(changes.at(-1)!.changeId)
       ? parsedRevision.data
       : null
-  return { changes, currentChangeId }
+  return { changes: events, currentChangeId }
+}
+
+function parseHistoryItem(
+  original: ReturnType<CheerioAPI>,
+  parent: HistoryScope,
+  legacyInlineValues?: Map<HistoryOperation, HistoryOperationValues>,
+) {
+  const own = original.clone()
+  own.find('ul, svg').remove()
+  const label = own.text().replace(/\s+/gu, ' ').trim()
+  const context = historyItemContext(own, parent)
+  if (!context.scope.inDepots) return null
+  const children = original
+    .children('ul.app-history')
+    .add(original.children('span').children('ul.app-history'))
+    .children('li')
+  const { values, legacy, markup } = historyValueMarkup(own, original)
+  const raw = {
+    branch: context.scope.branch,
+    depotId: context.scope.depotId,
+    key: context.key,
+    operation: historyOperationKind(original, label),
+    ...values,
+  }
+  const container =
+    raw.key === 'Depots' &&
+    raw.operation !== 'remove' &&
+    children.length > 0 &&
+    raw.old === null &&
+    raw.value === null
+  const operations = container ? [] : parseOperation(raw, markup)
+  if (legacy) rememberLegacyFragments(legacyInlineValues, operations, legacy)
+  return {
+    scope: context.scope,
+    children,
+    operations,
+    baseline: container && raw.operation === 'add',
+  }
+}
+
+function historyValueMarkup(
+  own: ReturnType<CheerioAPI>,
+  original: ReturnType<CheerioAPI>,
+) {
+  const textDiff = readTextDiff(own)
+  const fragments = {
+    old: readHistoryValue(own, 'del, .del'),
+    value: readHistoryValue(own, 'ins, .ins'),
+  }
+  return {
+    values: textDiff ?? fragments,
+    legacy: textDiff ? fragments : null,
+    markup: {
+      hasChildren: original.find('ul').length > 0,
+      incompleteTextDiff: textDiff === null && own.find('.diff').length > 0,
+      ambiguousValues:
+        textDiff === null &&
+        (own.find('del, .del').length > 1 || own.find('ins, .ins').length > 1),
+    },
+  }
+}
+
+function rememberLegacyFragments(
+  saved: Map<HistoryOperation, HistoryOperationValues> | undefined,
+  operations: HistoryOperation[],
+  { old, value }: HistoryOperationValues,
+) {
+  if (!saved) return
+  // Older parsers read just the fragments. Use that projection solely when
+  // matching already-saved evidence, never when replaying a configuration.
+  for (const op of operations)
+    if (op.key !== 'unsupported' && op.key !== 'invalid')
+      saved.set(op, { old: old || null, value: value || null })
+}
+
+function historyItemContext(own: ReturnType<CheerioAPI>, parent: HistoryScope) {
+  const heading = own
+    .find('i')
+    .not('.history-icon, .muted')
+    .first()
+    .text()
+    .trim()
+    .replace(/:$/u, '')
+  const branchName = own.find('.branch-name').text().trim()
+  const depot = heading.match(/^(?:Depot )?(\d+)(?:\s+(.+))?$/u)
+  let key = heading
+  if (depot) key = depot[2] ?? 'membership'
+  if (branchName) key = 'branch'
+  return {
+    key,
+    scope: {
+      branch: branchName || parent.branch,
+      depotId: depot ? steamIdStringSchema.parse(depot[1]) : parent.depotId,
+      inDepots: parent.inDepots || heading === 'Depots',
+    },
+  }
+}
+
+function readTextDiff(own: ReturnType<CheerioAPI>) {
+  // Inline text diffs contain only changed fragments in ins/del, not full values.
+  // Trust the full tooltip values only when both rendered sides corroborate them.
+  const diff = own.find('.diff')
+  if (diff.length !== 1) return null
+  const edits = 'del, .del, ins, .ins'
+  if (own.find(edits).length !== diff.find(edits).length) return null
+  const values = diff
+    .attr('title')
+    ?.split('→')
+    .map((value) => value.trim())
+  if (!values || values.length !== 2) return null
+  const before = diff.clone()
+  before.find('ins, .ins').remove()
+  const after = diff.clone()
+  after.find('del, .del').remove()
+  if (before.text().trim() !== values[0] || after.text().trim() !== values[1])
+    return null
+  return { old: values[0]!, value: values[1]! }
+}
+
+function historyOperationKind(
+  node: ReturnType<CheerioAPI>,
+  label: string,
+): HistoryOperation['operation'] {
+  if (node.hasClass('diff-added') || /^Added\b/u.test(label)) return 'add'
+  if (node.hasClass('diff-removed') || /^Removed\b/u.test(label))
+    return 'remove'
+  return 'change'
 }
 
 function readHistoryValue(own: ReturnType<CheerioAPI>, selector: string) {
@@ -178,46 +267,141 @@ function readHistoryValue(own: ReturnType<CheerioAPI>, selector: string) {
   return node.length ? node.text().trim() : null
 }
 
-function parseOperation(raw: RawHistoryOperation): HistoryOperation[] {
-  if (isEmptyManifestPlaceholder(raw)) return []
-  return [
-    normalizeOperation({
-      ...raw,
-      old: raw.old || null,
-      value: raw.value || null,
-    }),
-  ]
+function parseOperation(
+  raw: RawHistoryOperation,
+  markup: HistoryMarkup,
+): HistoryOperation[] {
+  if (
+    !markup.hasChildren &&
+    !markup.ambiguousValues &&
+    !markup.incompleteTextDiff &&
+    isEmptyManifestPlaceholder(raw)
+  )
+    return []
+  if (raw.key === 'Depots') return [unreadable(raw, 'unsupported')]
+  if (raw.key === 'branch') return [parseBranch(raw, markup.hasChildren)]
+  if (raw.key === 'membership') return [parseMembership(raw, markup)]
+  const key = supportedKeys.find((key) => key === raw.key)
+  if (key) return [normalizeOperation(raw, key, markup)]
+  // This is a projection onto explicit manifests and installation checks, not
+  // every Steam client selection rule (notably config/osarch is outside it).
+  // Unknown containers/unreadable values could hide required state; leaves cannot.
+  if (unrelatedLeaf(raw, markup)) return []
+  return [unreadable(raw, 'unsupported')]
+}
+
+function unrelatedLeaf(raw: RawHistoryOperation, markup: HistoryMarkup) {
+  if (!raw.key || markup.hasChildren) return false
+  if (
+    markup.incompleteTextDiff ||
+    markup.ambiguousValues ||
+    !validValueMarkup(raw)
+  )
+    return false
+  // A serialized/flattened required container is not unrelated leaf metadata.
+  const path = raw.key.split('/')
+  if (['branches', 'manifests'].includes(path[0]!)) return false
+  return !supportedKeys.some(
+    (key) => key.startsWith(`${raw.key}/`) || raw.key.startsWith(`${key}/`),
+  )
+}
+
+function parseBranch(
+  raw: RawHistoryOperation,
+  hasChildren: boolean,
+): HistoryOperation {
+  const scoped = raw.branch !== null && raw.depotId === null
+  const structural =
+    raw.old === null &&
+    raw.value === null &&
+    (hasChildren || raw.operation === 'remove')
+  return scoped && structural
+    ? { ...raw, key: 'branch' }
+    : unreadable(raw, 'unsupported')
+}
+
+function validValueMarkup(op: RawHistoryOperation) {
+  if (op.operation === 'add') return op.old === null && op.value !== null
+  if (op.operation === 'remove') return op.old !== null && op.value === null
+  return op.old !== null && op.value !== null
+}
+
+function parseMembership(
+  raw: RawHistoryOperation,
+  markup: HistoryMarkup,
+): HistoryOperation {
+  if (raw.branch !== null || raw.depotId === null)
+    return unreadable(raw, 'unsupported')
+  if (markup.ambiguousValues || markup.incompleteTextDiff)
+    return unreadable(raw, 'invalid')
+  if (markup.hasChildren)
+    return raw.old === null && raw.value === null
+      ? { ...raw, key: 'membership' }
+      : unreadable(raw, 'unsupported')
+  if (explicitEmptyValue(raw)) return { ...raw, key: 'empty-record' }
+  return unreadable(raw, 'unsupported')
+}
+
+function unreadable(
+  op: RawHistoryOperation,
+  key: 'unsupported' | 'invalid',
+): HistoryOperation {
+  return { ...op, key, sourceKey: op.key || '(unreadable heading)' }
 }
 
 function isEmptyManifestPlaceholder(op: RawHistoryOperation) {
   // SteamDB can show an empty depot-level gid before a branch manifest exists.
   // An explicit empty value is different from a missing value in malformed HTML.
-  const emptyValue =
-    op.operation === 'add'
-      ? op.old === null && op.value === ''
-      : op.operation === 'remove' && op.old === '' && op.value === null
   return (
-    op.key === 'gid' && op.branch === null && op.depotId !== null && emptyValue
+    op.key === 'gid' &&
+    op.branch === null &&
+    op.depotId !== null &&
+    explicitEmptyValue(op)
   )
 }
 
-function normalizeOperation(op: RawHistoryOperation): HistoryOperation {
-  if (op.key === 'branch' || op.key === 'membership')
-    return { ...op, key: op.key, old: null, value: null }
-  const key = supportedKeys.find((key) => key === op.key)
+function explicitEmptyValue(op: RawHistoryOperation) {
+  return op.operation === 'add'
+    ? op.old === null && op.value === ''
+    : op.operation === 'remove' && op.old === '' && op.value === null
+}
+
+function normalizeOperation(
+  op: RawHistoryOperation,
+  key: (typeof supportedKeys)[number],
+  markup: HistoryMarkup,
+): HistoryOperation {
   // A recognized field in the wrong scope is still unknown evidence.
-  const validScope =
-    key === 'buildid'
-      ? op.branch !== null
-      : op.depotId !== null && (key !== 'gid' || op.branch !== null)
-  if (!key || !validScope)
-    return { ...op, key: 'unsupported', old: null, value: null }
+  if (!validFieldScope(op) || markup.hasChildren)
+    return unreadable(op, 'unsupported')
+  if (
+    markup.incompleteTextDiff ||
+    markup.ambiguousValues ||
+    !validValueMarkup(op)
+  )
+    return unreadable(op, 'invalid')
   const values = [op.old, op.value].filter((value) => value !== null)
+  if (!values.every((value) => validRequiredValue(key, value)))
+    return unreadable(op, 'invalid')
+  return { ...op, key, old: op.old || null, value: op.value || null }
+}
+
+function validFieldScope(op: RawHistoryOperation) {
+  if (op.key === 'buildid') return op.branch !== null && op.depotId === null
+  if (op.depotId === null) return false
+  return op.key === 'gid' ? op.branch !== null : op.branch === null
+}
+
+function validRequiredValue(
+  key: (typeof supportedKeys)[number],
+  value: string,
+) {
   if (key === 'gid' || key === 'buildid')
-    values.forEach((value) => manifestIdSchema.parse(value))
+    return manifestIdSchema.safeParse(value).success
   if (key === 'dlcappid' || key === 'depotfromapp')
-    values.forEach((value) => steamIdStringSchema.parse(value))
-  return { ...op, key }
+    return steamIdStringSchema.safeParse(value).success
+  if (key === 'sharedinstall') return value === '0' || value === '1'
+  return true
 }
 
 export function parseBuildRss(appId: number, xml: string): GameBuild[] {

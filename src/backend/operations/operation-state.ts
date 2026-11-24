@@ -27,6 +27,8 @@ export function serializeOperationError(
     error instanceof ApplicationTransactionError ? error.kind : 'planning'
   const messages = {
     planning: 'The installation plan is invalid.',
+    'historical-target':
+      'The historical depot selection no longer matches current Steam metadata. Review the build again.',
     'unavailable-resource': 'A required manifest or depot key is unavailable.',
     'insufficient-space':
       'There is not enough temporary disk space for the installation.',

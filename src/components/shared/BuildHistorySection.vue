@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import type { useBuildHistory } from '@/composables/use-build-history'
@@ -18,11 +17,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   useBuild: [build: GameBuild]
 }>()
-const { history, refresh, importHistory, error, runImport, runRefresh } =
-  props.state
-const busy = computed(
-  () => refresh.isLoading.value || importHistory.isLoading.value,
-)
+const { history, importHistory, error, discoveryError, runImport } = props.state
+const busy = importHistory.isLoading
 async function openLink(url: string) {
   try {
     await openExternalUrl(url)
@@ -60,21 +56,20 @@ async function openLink(url: string) {
           @click="runImport('file')"
           >Import history HTML</Button
         >
-        <Button
-          size="sm"
-          variant="outline"
-          :disabled="busy"
-          @click="runRefresh"
-          >{{ refresh.isLoading.value ? 'Refreshing…' : 'Refresh' }}</Button
-        >
       </div>
     </header>
     <p
-      v-if="error || history.error.value || installError"
+      v-if="error || history.error.value"
       class="text-destructive mt-3 text-sm"
       role="alert"
     >
-      {{ error || history.error.value?.message || installError }}
+      {{ error || history.error.value?.message }}
+    </p>
+    <p v-if="installError" class="text-destructive mt-3 text-sm" role="alert">
+      {{ installError }}
+    </p>
+    <p v-if="discoveryError" class="text-muted-foreground mt-3 text-sm">
+      {{ discoveryError }}
     </p>
     <p
       v-if="history.isPending.value"

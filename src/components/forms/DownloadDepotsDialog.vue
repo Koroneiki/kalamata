@@ -90,6 +90,11 @@ const manifestTargets = computed(() =>
       : [],
   ),
 )
+const historicalDepots = computed(() =>
+  props.historicalBuild?.configuration?.depots.filter(({ depotId }) =>
+    props.selectedDepotIds.includes(depotId),
+  ),
+)
 const historicalError = computed(() => {
   try {
     validateHistoricalDraft(
@@ -199,6 +204,7 @@ async function requestPreview() {
       appId: props.app.appId,
       desiredDepotIds,
       manifestTargets: requestedManifestTargets,
+      historicalDepots: historicalDepots.value,
     })
     if (request === previewRequest && requestKey === currentPreviewKey.value) {
       validateHistoricalDraft(
@@ -280,12 +286,14 @@ async function submit() {
         installPath: selectedPath.value,
         depotIds: props.selectedDepotIds,
         manifestTargets: manifestTargets.value,
+        historicalDepots: historicalDepots.value,
       })
     } else {
       await operation.reconcile({
         appId: props.app.appId,
         desiredDepotIds: props.selectedDepotIds,
         manifestTargets: manifestTargets.value,
+        historicalDepots: historicalDepots.value,
         priority: props.priority,
       })
     }

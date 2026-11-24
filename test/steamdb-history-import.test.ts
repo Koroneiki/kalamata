@@ -31,13 +31,15 @@ function setupImporter(loadError?: Error) {
     webviewId: number
     closed: boolean
     activated: boolean
+    preload: string
   }> = []
-  const importer = new SteamDbHistoryImporter(() => {
+  const importer = new SteamDbHistoryImporter((options) => {
     const state = {
       id: windows.length + 1,
       webviewId: windows.length + 10,
       closed: false,
       activated: false,
+      preload: options.preload!,
     }
     windows.push(state)
     return {
@@ -64,14 +66,18 @@ function setupImporter(loadError?: Error) {
 test('capture accepts only its import window and expected app URL, then closes and removes listeners', async () => {
   const { importer, windows, events, send } = setupImporter()
   const pending = importer.open(appId)
-  const message = { type: 'steamdb-history', url, html: sample }
+  const page = capturePage(historyPage, url, false, windows[0]!.preload)
+  page.loaded()
+  const message = page.messages[0]!
   send(message, 999)
   send({ ...message, url: 'https://steamdb.info/app/1/history/?filterkey=2' })
   send({ ...message, html: 42 })
+  send({ type: 'steamdb-history', url, html: sample })
+  send({ ...message, captureToken: 'untrusted document' })
   send({ type: 'unexpected' })
   expect(windows[0]!.closed).toBe(false)
   send(message)
-  expect(await pending).toBe(sample)
+  expect(await pending).toBe(message.html)
   expect(windows[0]!.closed).toBe(true)
   expect(events.eventNames()).toEqual([])
 })
@@ -89,6 +95,21 @@ test('closing cancels without importing; repeating an open focuses the existing 
   expect(windows).toHaveLength(2)
   importer.dispose()
   expect(await retry).toBeNull()
+})
+
+test('a capture from an earlier window is not accepted by a new import', async () => {
+  const { importer, windows, events, send } = setupImporter()
+  const first = importer.open(appId)
+  const capture = capturePage(historyPage, url, false, windows[0]!.preload)
+  capture.loaded()
+  events.emit(`close-${windows[0]!.id}`)
+  expect(await first).toBeNull()
+
+  const second = importer.open(appId)
+  send(capture.messages[0]!, windows[1]!.webviewId)
+  expect(windows[1]!.closed).toBe(false)
+  importer.dispose()
+  expect(await second).toBeNull()
 })
 
 test('shutdown closes pending import windows and prevents new imports', async () => {
@@ -128,7 +149,12 @@ interface SnapshotElement {
 }
 
 // A DOM adapter for the capture's serialization contract; native loading is tested manually.
-function capturePage(initialHtml: string, pageUrl = url, subframe = false) {
+function capturePage(
+  initialHtml: string,
+  pageUrl = url,
+  subframe = false,
+  preload = steamDbHistoryCaptureScript(appId, 'test window capability'),
+) {
   let $ = load(initialHtml)
   let loadRequests = 0
   function wrap(node: ReturnType<CheerioAPI>): SnapshotElement | null {
@@ -176,7 +202,12 @@ function capturePage(initialHtml: string, pageUrl = url, subframe = false) {
       closest: (selector) => wrap(node.closest(selector)),
     }
   }
-  const messages: Array<{ type: string; url: string; html: string }> = []
+  const messages: Array<{
+    type: string
+    captureToken: string
+    url: string
+    html: string
+  }> = []
   const redirects: string[] = []
   let onLoad = () => {}
   let onMutation = () => {}
@@ -184,8 +215,12 @@ function capturePage(initialHtml: string, pageUrl = url, subframe = false) {
     readyState: 'loading',
     querySelector: (selector: string) => wrap($(selector).first()),
   }
+  const location = Object.assign(new URL(pageUrl), {
+    replace: (target: string) => redirects.push(target),
+  })
   const window = {
     top: null as unknown,
+    location,
     __electrobunSendToHost: (message: (typeof messages)[number]) =>
       messages.push(message),
     addEventListener: (_event: string, callback: () => void) => {
@@ -193,12 +228,10 @@ function capturePage(initialHtml: string, pageUrl = url, subframe = false) {
     },
   }
   window.top = subframe ? {} : window
-  runInNewContext(steamDbHistoryCaptureScript(appId), {
+  runInNewContext(preload, {
     window,
     document,
-    location: Object.assign(new URL(pageUrl), {
-      replace: (target: string) => redirects.push(target),
-    }),
+    location,
     URL,
     MutationObserver: class {
       constructor(callback: () => void) {
@@ -275,6 +308,8 @@ test('capture waits for every history panel to contain its change list', () => {
 
 test.each([
   ['https://example.com/app/2379780/history/?filterkey=2', false],
+  ['https://steamcommunity.com/openid/login', false],
+  ['https://challenges.cloudflare.com/turnstile/', false],
   ['https://steamdb.info/app/1/history/?filterkey=2', false],
   ['https://steamdb.info/app/2379780/history/?filterkey=1', false],
   [url, true],

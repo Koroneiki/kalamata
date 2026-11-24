@@ -11,6 +11,8 @@ export const historicalDepotSchema = z.strictObject({
   sharedInstall: z.boolean(),
 })
 
+export const historicalDepotsSchema = z.array(historicalDepotSchema).min(1)
+
 export const gameBuildSchema = z.strictObject({
   branch: z.literal('public'),
   buildId: manifestIdSchema,

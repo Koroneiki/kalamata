@@ -17,6 +17,8 @@ type SteamRecord = z.infer<typeof recordSchema>
 
 export interface PublicDepot {
   depotId: number
+  metadataAppId: number
+  shared: boolean
   ownerAppId: number
   ownerAppName: string | null
   group: DepotGroup
@@ -182,6 +184,8 @@ function normalizePublicDepot(
   )
   return {
     depotId,
+    metadataAppId: productAppId,
+    shared,
     ownerAppId,
     ownerAppName: depotOwnerName(group, ownerAppId, productNames),
     group,

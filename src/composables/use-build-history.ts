@@ -9,6 +9,8 @@ import {
   refreshBuildHistory,
 } from '@/api/build-history'
 
+const discovered = new Set<number>()
+
 export function useBuildHistory(appId: () => number) {
   const cache = useQueryCache()
   const key = (id: number) => ['build-history', id] as const
@@ -21,10 +23,13 @@ export function useBuildHistory(appId: () => number) {
     refetchOnReconnect: false,
   }))
   const error = ref('')
+  const discoveryError = ref('')
   const refresh = useMutation({
     mutation: refreshBuildHistory,
-    onSuccess: (_, id) =>
-      cache.invalidateQueries({ key: key(id), exact: true }),
+    onSuccess: (_, id) => {
+      discovered.add(id)
+      return cache.invalidateQueries({ key: key(id), exact: true })
+    },
   })
   const importHistory = useMutation({
     mutation: ({ id, source }: { id: number; source: 'steamdb' | 'file' }) =>
@@ -38,8 +43,6 @@ export function useBuildHistory(appId: () => number) {
       return cache.invalidateQueries({ key: key(id), exact: true })
     },
   })
-  const visited = new Set<number>()
-
   async function runImport(source: 'steamdb' | 'file') {
     const id = appId()
     error.value = ''
@@ -50,28 +53,26 @@ export function useBuildHistory(appId: () => number) {
         error.value = cause instanceof Error ? cause.message : String(cause)
     }
   }
-  async function runRefresh() {
-    const id = appId()
-    error.value = ''
+  async function discover(id: number) {
+    discoveryError.value = ''
     try {
       await refresh.mutateAsync(id)
     } catch (cause) {
       if (appId() === id)
-        error.value = cause instanceof Error ? cause.message : String(cause)
+        discoveryError.value =
+          cause instanceof Error ? cause.message : String(cause)
     }
   }
   watch(
     () => [appId(), history.data.value] as const,
     ([id, builds]) => {
-      if (builds && !visited.has(id)) {
-        visited.add(id)
-        void runRefresh()
-      }
+      if (id > 0 && builds && !discovered.has(id)) void discover(id)
     },
     { immediate: true },
   )
   watch(appId, () => {
     error.value = ''
+    discoveryError.value = ''
   })
-  return { history, refresh, importHistory, error, runImport, runRefresh }
+  return { history, importHistory, error, discoveryError, runImport }
 }

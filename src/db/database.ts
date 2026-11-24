@@ -11,6 +11,11 @@ import type {
   OperationKind,
 } from '../types/rpc.ts'
 import { appSettingsSchema } from '../types/schemas.ts'
+import {
+  historicalDepotsSchema,
+  type HistoricalDepot,
+} from '../types/build-history.ts'
+import { matchesHistoricalManifestTargets } from '../utils/historical-depots.ts'
 import { z } from 'zod'
 import {
   canonicalizeInstallDirectory,
@@ -45,6 +50,7 @@ export interface ApplicationQueueItem {
   installPath: string
   depotIds: number[]
   manifestTargets?: DepotManifestTarget[]
+  historicalDepots?: HistoricalDepot[]
   createdAt: number
 }
 
@@ -54,6 +60,7 @@ interface ApplicationQueueItemRow {
   kind: OperationKind
   installPath: string
   createdAt: number
+  historicalDepots: string | null
 }
 
 interface ApplicationQueueDepotRow {
@@ -434,7 +441,7 @@ export class KalamataDatabase {
   getApplicationQueueItems(): ApplicationQueueItem[] {
     const rows = this.sqlite
       .query<ApplicationQueueItemRow, []>(
-        'SELECT id, app_id AS appId, kind, install_path AS installPath, created_at AS createdAt FROM application_queue_items ORDER BY position',
+        'SELECT id, app_id AS appId, kind, install_path AS installPath, created_at AS createdAt, historical_depots AS historicalDepots FROM application_queue_items ORDER BY position',
       )
       .all()
     if (rows.length === 0) return []
@@ -555,7 +562,7 @@ export class KalamataDatabase {
   ): void {
     this.sqlite
       .query(
-        'INSERT INTO application_queue_items (id, app_id, kind, install_path, position, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO application_queue_items (id, app_id, kind, install_path, position, created_at, historical_depots) VALUES (?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         item.id,
@@ -564,6 +571,7 @@ export class KalamataDatabase {
         item.installPath,
         position,
         item.createdAt,
+        item.historicalDepots ? JSON.stringify(item.historicalDepots) : null,
       )
     const manifests = new Map(
       item.manifestTargets?.map(({ depotId, manifestId }) => [
@@ -738,8 +746,7 @@ function validateQueueItem(item: ApplicationQueueItem): void {
   if (!Number.isSafeInteger(item.createdAt) || item.createdAt < 0)
     throw new Error('createdAt must be a non-negative integer')
   const uniqueDepotIds = validateUniqueDepotIds(item.depotIds)
-  const targets = item.manifestTargets ?? []
-  validateQueueManifestTargets(targets, uniqueDepotIds)
+  validateQueueManifestTargets(item, uniqueDepotIds)
 }
 
 function validateUniqueDepotIds(depotIds: number[]): Set<number> {
@@ -751,7 +758,11 @@ function validateUniqueDepotIds(depotIds: number[]): Set<number> {
 }
 
 function validateQueueManifestTargets(
-  targets: DepotManifestTarget[],
+  {
+    manifestTargets: targets = [],
+    historicalDepots,
+    kind,
+  }: ApplicationQueueItem,
   depotIds: Set<number>,
 ): void {
   if (new Set(targets.map(({ depotId }) => depotId)).size !== targets.length)
@@ -761,10 +772,22 @@ function validateQueueManifestTargets(
       throw new Error('Manifest target must belong to a selected depot')
     validateManifestId(manifestId)
   }
+  if (
+    historicalDepots &&
+    (kind === 'repair' ||
+      !matchesHistoricalManifestTargets(
+        depotIds,
+        historicalDepotsSchema.parse(historicalDepots),
+        targets,
+      ))
+  )
+    throw new Error(
+      'Historical manifest targets must cover every selected depot.',
+    )
 }
 
 function queueItemFromRows(
-  row: ApplicationQueueItemRow,
+  { historicalDepots, ...row }: ApplicationQueueItemRow,
   depots: ApplicationQueueDepotRow[],
 ): ApplicationQueueItem {
   const manifestTargets = depots.flatMap(({ depotId, manifestId }) =>
@@ -775,5 +798,9 @@ function queueItemFromRows(
     depotIds: depots.map(({ depotId }) => depotId),
   }
   if (manifestTargets.length > 0) item.manifestTargets = manifestTargets
+  if (historicalDepots !== null)
+    item.historicalDepots = historicalDepotsSchema.parse(
+      JSON.parse(historicalDepots),
+    )
   return item
 }
