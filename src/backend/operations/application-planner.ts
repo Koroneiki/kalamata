@@ -1,4 +1,6 @@
 import { extractPublicDepots } from '../apps/product-normalizer.ts'
+import { getCurrentPublicBuild } from '../apps/build-history/anchor.ts'
+import { assignPlannedBuilds } from './application-build.ts'
 import type { ApplicationDepotInput } from '../depot/depot-download-service.ts'
 import type { ApplicationDepotRecord } from '../depot/install/transaction/types.ts'
 import { ApplicationTransactionError } from '../depot/install/transaction/types.ts'
@@ -8,7 +10,10 @@ import type { KalamataDatabase } from '../../db/database.ts'
 import { validateManagedManifest } from '../../db/manifest-files.ts'
 import { depotKeyFromHex } from '../../db/validation.ts'
 import type { DepotManifestTarget, OperationKind } from '../../types/rpc.ts'
-import type { HistoricalDepot } from '../../types/build-history.ts'
+import type {
+  HistoricalDepot,
+  PublicBuildSnapshot,
+} from '../../types/build-history.ts'
 import {
   canRemoveDuringHistoricalInstall,
   matchesHistoricalDepot,
@@ -45,6 +50,7 @@ export interface ApplicationPlanRequest {
   fixedDesired?: ApplicationDepotRecord[]
   manifestTargets?: DepotManifestTarget[]
   historicalDepots?: HistoricalDepot[]
+  historicalBuildId?: string
 }
 
 export interface ApplicationMetadataService {
@@ -74,7 +80,7 @@ export async function planApplication(
     installedRows,
     desiredIds,
   )
-  const publicDepots = await getPublicDepots(
+  const { publicDepots, currentBuild } = await getPlanMetadata(
     request,
     steam,
     signal,
@@ -89,8 +95,8 @@ export async function planApplication(
   // Physical resources are shared; ownership remains specific to each occurrence.
   const resources: DepotResources = new Map()
   const installedDepots = await Promise.all(
-    installedRows.map((row) =>
-      planDepot(
+    installedRows.map(async (row) => {
+      const depot = await planDepot(
         row.depotId,
         row.installedManifestId,
         metadata,
@@ -101,8 +107,11 @@ export async function planApplication(
         database,
         resources,
         row.pinned,
-      ),
-    ),
+      )
+      if (row.buildId && row.ownerAppId === depot.ownerAppId)
+        depot.buildId = row.buildId
+      return depot
+    }),
   )
   validateDesiredAvailability(request, installedRows, desiredIds, metadata)
   validateOwnershipMetadata(
@@ -137,6 +146,7 @@ export async function planApplication(
     desiredOrder.map((depotId) => planDesiredDepot(depotId, context)),
   )
   signal.throwIfAborted()
+  assignPlannedBuilds(request, installedDepots, desiredDepots, currentBuild)
   return { installedDepots, desiredDepots, desiredDepotIds: desiredOrder }
 }
 
@@ -180,20 +190,23 @@ function requiresOwnershipMetadata(
   )
 }
 
-async function getPublicDepots(
+async function getPlanMetadata(
   request: ApplicationPlanRequest,
   steam: ApplicationMetadataService,
   signal: AbortSignal,
   pureRemoval: boolean,
   needsOwnershipMetadata: boolean,
   installedDepotIds: ReadonlySet<number>,
-): Promise<PublicDepot[]> {
+): Promise<{
+  publicDepots: PublicDepot[]
+  currentBuild: PublicBuildSnapshot | null
+}> {
   const canPlanLocally =
     request.fixedDesired !== undefined ||
     (!request.historicalDepots &&
       (request.kind === 'repair' || pureRemoval) &&
       !needsOwnershipMetadata)
-  if (canPlanLocally) return []
+  if (canPlanLocally) return { publicDepots: [], currentBuild: null }
 
   const product = await abortable(
     steam.getProductInfoWithDlc(request.appId, true).catch((error) => {
@@ -205,7 +218,10 @@ async function getPublicDepots(
     }),
     signal,
   )
-  return extractPublicDepots(product, installedDepotIds)
+  return {
+    publicDepots: extractPublicDepots(product, installedDepotIds),
+    currentBuild: getCurrentPublicBuild(product.baseProduct),
+  }
 }
 
 function validateHistoricalPlan(

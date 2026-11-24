@@ -280,6 +280,7 @@ export class DownloadQueueCoordinator {
         depotIds: request.depotIds,
         manifestTargets: request.manifestTargets,
         historicalDepots: request.historicalDepots,
+        historicalBuildId: request.historicalBuildId,
         createdAt: Date.now(),
       }
       return this.acceptQueueItem(item, true)
@@ -309,6 +310,7 @@ export class DownloadQueueCoordinator {
         depotIds: request.desiredDepotIds,
         manifestTargets: request.manifestTargets,
         historicalDepots: request.historicalDepots,
+        historicalBuildId: request.historicalBuildId,
         createdAt: Date.now(),
       }
       return request.priority
@@ -336,6 +338,7 @@ export class DownloadQueueCoordinator {
             desiredDepotIds: request.desiredDepotIds,
             manifestTargets: request.manifestTargets,
             historicalDepots: request.historicalDepots,
+            historicalBuildId: request.historicalBuildId,
           }
         : {
             kind: 'download',
@@ -344,6 +347,7 @@ export class DownloadQueueCoordinator {
             requestedDepotIds: request.desiredDepotIds,
             manifestTargets: request.manifestTargets,
             historicalDepots: request.historicalDepots,
+            historicalBuildId: request.historicalBuildId,
           },
       this.steam,
       this.database,
@@ -778,6 +782,7 @@ export class DownloadQueueCoordinator {
       ],
       manifestTargets: request.manifestTargets,
       historicalDepots: request.historicalDepots,
+      historicalBuildId: request.historicalBuildId,
       createdAt: Date.now(),
     }
   }
@@ -1082,15 +1087,7 @@ export class DownloadQueueCoordinator {
     this.database.reconcileInstalledDepots(
       request.appId,
       request.installPath,
-      desired.map(
-        ({ depotId, manifestId, pinned, mountIndex, ownerAppId }) => ({
-          depotId,
-          manifestId,
-          pinned,
-          mountIndex,
-          ownerAppId,
-        }),
-      ),
+      desired,
     )
   }
 
@@ -1244,6 +1241,7 @@ export class DownloadQueueCoordinator {
       installPath: item.installPath,
       manifestTargets: item.manifestTargets,
       historicalDepots: item.historicalDepots,
+      historicalBuildId: item.historicalBuildId,
     }
     if (item.kind === 'download') request.requestedDepotIds = item.depotIds
     if (item.kind === 'reconcile') request.desiredDepotIds = item.depotIds

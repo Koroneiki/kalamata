@@ -21,7 +21,10 @@ import type {
   HistoryOperation,
 } from '../src/backend/apps/build-history/model'
 import { readBuildHistorySelection } from '../src/bun/import-build-history'
-import { createHistoryAnchor } from '../src/backend/apps/build-history/anchor'
+import {
+  createHistoryAnchor,
+  getCurrentPublicBuild,
+} from '../src/backend/apps/build-history/anchor'
 import type { HistoryAnchor } from '../src/backend/apps/build-history/model'
 import { historyEventId } from '../src/backend/apps/build-history/model'
 import type { ProductInfo } from '../src/backend/steam/types'
@@ -91,7 +94,10 @@ function rss(
   return `<rss><channel><link>https://steamdb.info/app/${appId}/patchnotes/</link><item><guid>build#${buildId}</guid><title>Game update for 22 October 2026</title><description>${description}</description><link>https://steamdb.info/patchnotes/${buildId}/?utm_source=rss</link><pubDate>Thu, 22 Oct 2026 13:01:59 +0000</pubDate></item></channel></rss>`
 }
 
-function currentProduct(): ProductInfo {
+function currentProduct(
+  manifestId: `${number}` = '3512319404653808464',
+  changenumber = 40033706,
+): ProductInfo {
   const appinfo = {
     appid: '2379780',
     common: { name: 'History fixture', type: 'game', gameid: '2379780' },
@@ -100,7 +106,7 @@ function currentProduct(): ProductInfo {
       '2379781': {
         config: { oslist: 'windows' },
         manifests: {
-          public: { gid: '3512319404653808464', size: '1', download: '1' },
+          public: { gid: manifestId, size: '1', download: '1' },
         },
       },
       '2379782': {
@@ -121,7 +127,7 @@ function currentProduct(): ProductInfo {
   } as const
   return {
     appId: 2379780,
-    changenumber: 40033706,
+    changenumber,
     missingToken: false,
     appinfo,
   }
@@ -231,6 +237,27 @@ test('partial history resolves from matching current metadata and carries depots
       dlcAppId: 5000,
       language: 'english',
     })
+})
+
+test('the live manifest change does not replace the imported release with the same build ID', async () => {
+  const service = new BuildHistoryService(await root(), undefined, async () =>
+    currentProduct(),
+  )
+  const imported = await service.importHtml(2379780, partialSample)
+  const live = getCurrentPublicBuild(currentProduct('789', 40033707))
+  const release = (await service.list(2379780)).find(
+    (build) => build.buildId === live?.buildId,
+  )
+  expect(release).toEqual(
+    imported.find(({ buildId }) => buildId === '17459173'),
+  )
+  expect(
+    release?.configuration?.depots.find(({ depotId }) => depotId === 2379781)
+      ?.manifestId,
+  ).toBe('3512319404653808464')
+  expect(
+    live?.depots.find(({ depotId }) => depotId === 2379781)?.manifestId,
+  ).toBe('789')
 })
 
 test('stale snapshots, incomplete Steam metadata and narrowly filtered pages do not establish a configuration', () => {

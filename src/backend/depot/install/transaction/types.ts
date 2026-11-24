@@ -39,6 +39,7 @@ export class ApplicationTransactionError extends Error {
 export interface ApplicationDepotRecord {
   depotId: number
   manifestId: string
+  buildId?: string
   pinned?: boolean
   mountIndex: number
   ownerAppId?: number
@@ -47,6 +48,7 @@ export interface ApplicationDepotRecord {
 export interface InstalledApplicationDepot {
   depotId: number
   manifest: DepotManifest
+  buildId?: string
   pinned?: boolean
   appId?: number
   ownerAppId?: number

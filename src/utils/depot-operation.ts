@@ -1,8 +1,28 @@
 import type {
+  AppDepot,
   DownloadQueueSnapshot,
+  EligibleAppDepot,
   OperationState,
   PendingDownload,
 } from '../types/rpc.ts'
+
+export function publicReviewResources(
+  depots: AppDepot[],
+  selection: readonly number[],
+): EligibleAppDepot[] {
+  return depots.flatMap((depot): EligibleAppDepot[] => {
+    if (!depot.eligible) return []
+    if (selection.includes(depot.depotId) && !depot.pinned) return [depot]
+    const installed = depot.installedManifestId
+    if (!installed) return []
+    // Removals and pinned depots only need the installed manifest for preview.
+    return [
+      installed === depot.manifestId
+        ? depot
+        : { ...depot, manifestId: installed, manifestStatus: 'missing' },
+    ]
+  })
+}
 
 export function acceptedIntentAppIds(snapshot: DownloadQueueSnapshot) {
   const appIds = new Set([

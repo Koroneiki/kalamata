@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import type { useBuildHistory } from '@/composables/use-build-history'
@@ -11,20 +12,33 @@ const props = defineProps<{
   app: AppDetails
   state: ReturnType<typeof useBuildHistory>
   canUse: boolean
+  canReviewCurrent: boolean
+  preparingCurrent: boolean
   acquiringBuildId: string | null
   installError: string
 }>()
 const emit = defineEmits<{
   useBuild: [build: GameBuild]
+  useCurrent: []
 }>()
 const { history, importHistory, error, discoveryError, runImport } = props.state
 const busy = importHistory.isLoading
+const current = computed(() => props.app.currentPublicBuild)
+const historical = computed(() => history.data.value ?? [])
+const showEmpty = computed(() => !historical.value.length && !current.value)
+const historyError = computed(() => error.value || history.error.value?.message)
+const currentAction = computed(() =>
+  props.preparingCurrent ? 'Acquiring resources…' : 'Review current build',
+)
 async function openLink(url: string) {
   try {
     await openExternalUrl(url)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
   }
+}
+function openPatchNotes(buildId: string) {
+  return openLink(`https://steamdb.info/patchnotes/${buildId}/`)
 }
 </script>
 
@@ -58,12 +72,8 @@ async function openLink(url: string) {
         >
       </div>
     </header>
-    <p
-      v-if="error || history.error.value"
-      class="text-destructive mt-3 text-sm"
-      role="alert"
-    >
-      {{ error || history.error.value?.message }}
+    <p v-if="historyError" class="text-destructive mt-3 text-sm" role="alert">
+      {{ historyError }}
     </p>
     <p v-if="installError" class="text-destructive mt-3 text-sm" role="alert">
       {{ installError }}
@@ -71,34 +81,43 @@ async function openLink(url: string) {
     <p v-if="discoveryError" class="text-muted-foreground mt-3 text-sm">
       {{ discoveryError }}
     </p>
+    <div
+      v-if="current"
+      class="mt-4 flex flex-wrap items-center justify-between gap-3 border-b py-4"
+    >
+      <div class="min-w-0 break-words">
+        <p class="font-medium">Current public build {{ current.buildId }}</p>
+        <p class="text-muted-foreground text-xs">
+          Steam changelist {{ current.changeId }}
+        </p>
+      </div>
+      <Button
+        size="sm"
+        variant="outline"
+        :disabled="!canReviewCurrent"
+        @click="emit('useCurrent')"
+        >{{ currentAction }}</Button
+      >
+    </div>
     <p
       v-if="history.isPending.value"
       class="text-muted-foreground mt-4 text-sm"
     >
       Loading history…
     </p>
-    <p
-      v-else-if="!history.data.value?.length"
-      class="text-muted-foreground mt-4 text-sm"
-    >
+    <p v-else-if="showEmpty" class="text-muted-foreground mt-4 text-sm">
       No known public builds yet.
     </p>
-    <ul v-else class="mt-4 divide-y">
-      <li
-        v-for="build in history.data.value"
-        :key="build.buildId"
-        class="min-w-0 py-4"
-      >
+    <ul v-else-if="historical.length" class="mt-4 divide-y">
+      <li v-for="build in historical" :key="build.buildId" class="min-w-0 py-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0 break-words">
             <div class="flex flex-wrap items-center gap-2">
               <button
                 class="font-medium underline"
-                @click="
-                  openLink(`https://steamdb.info/patchnotes/${build.buildId}/`)
-                "
+                @click="openPatchNotes(build.buildId)"
               >
-                Build {{ build.buildId }}
+                Release build {{ build.buildId }}
               </button>
               <Badge v-if="isBuildInstalled(app, build)" variant="outline"
                 >Installed</Badge
@@ -118,9 +137,7 @@ async function openLink(url: string) {
           <Button
             size="sm"
             variant="outline"
-            :disabled="
-              !canUse || acquiringBuildId !== null || !build.configuration
-            "
+            :disabled="!canUse || !build.configuration"
             @click="emit('useBuild', build)"
             >{{
               acquiringBuildId === build.buildId

@@ -42,6 +42,7 @@ const depotRecordSchema = z.object({
   pinned: z.boolean().default(false),
   mountIndex: z.number().int().nonnegative(),
   ownerAppId: steamIdSchema.optional(),
+  buildId: manifestIdSchema.optional(),
 })
 const depotRecordsSchema = z
   .array(depotRecordSchema)

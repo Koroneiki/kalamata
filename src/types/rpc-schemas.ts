@@ -7,7 +7,11 @@ import {
 } from './schemas.ts'
 import { AVAILABLE_UPDATE_BATCH_SIZE } from './available-updates.ts'
 import { downloadHistorySchema } from './download-history.ts'
-import { buildHistorySchema, historicalDepotsSchema } from './build-history.ts'
+import {
+  buildHistorySchema,
+  historicalDepotsSchema,
+  publicBuildSnapshotSchema,
+} from './build-history.ts'
 import {
   coldClientConfigurationWarnings,
   coldClientDependencyIdSchema,
@@ -195,6 +199,7 @@ const manifestTargetSchema = strict({
 const depotTargetsFields = {
   manifestTargets: z.array(manifestTargetSchema).optional(),
   historicalDepots: historicalDepotsSchema.optional(),
+  historicalBuildId: manifestIdSchema.optional(),
 }
 const operationRequestFields = {
   appId: steamIdSchema,
@@ -396,6 +401,7 @@ const appDetailsSchema = strict({
   installPath: z.string().nullable(),
   installedDepotIds: z.array(steamIdSchema),
   depots: z.array(appDepotSchema),
+  currentPublicBuild: publicBuildSnapshotSchema.nullable().optional(),
 })
 export const availableUpdateResultSchema = z.discriminatedUnion('status', [
   strict({
@@ -627,6 +633,10 @@ export const rpcResponseSchemas = {
   startDownload: downloadQueueSnapshotSchema,
   queueDepotUpdate: downloadQueueSnapshotSchema,
   previewApplicationOperation: strict({
+    build: strict({
+      currentId: manifestIdSchema.nullable(),
+      targetId: manifestIdSchema.nullable(),
+    }).optional(),
     overlaps: z.array(
       strict({
         depotId: steamIdSchema,

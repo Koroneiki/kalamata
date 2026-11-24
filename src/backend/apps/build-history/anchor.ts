@@ -4,6 +4,7 @@ import {
   steamIdStringSchema,
 } from '../../../types/schemas.ts'
 import type { ProductInfo } from '../../steam/types.ts'
+import type { PublicBuildSnapshot } from '../../../types/build-history.ts'
 import {
   historyEventId,
   type HistoryChange,
@@ -49,25 +50,11 @@ const productDepotsSchema = z.looseObject({
   branches: z.object({ public: z.object({ buildid: manifestIdSchema }) }),
 })
 
-export function createHistoryAnchor(
-  product: ProductInfo,
-  changes: HistoryChange[],
-  currentChangeId: string | null,
-): HistoryAnchor | null {
+function readPublicBuild(product: ProductInfo) {
   if (product.missingToken || !('depots' in product.appinfo)) return null
-  const revision = String(product.changenumber)
-  const matches = changes.filter((change) => change.changeId === revision)
-  // A header revision describes the end of this page. Without that provenance,
-  // a reused changelist number cannot identify which dated event Steam matches.
-  const change =
-    currentChangeId === revision
-      ? changes.at(-1)
-      : matches.length === 1
-        ? matches[0]
-        : null
-  if (!change) return null
   const parsed = productDepotsSchema.safeParse(product.appinfo.depots)
-  if (!parsed.success) return null
+  const changeId = manifestIdSchema.safeParse(String(product.changenumber))
+  if (!parsed.success || !changeId.success) return null
   const depots: HistoryAnchor['depots'] = []
   for (const [id, value] of Object.entries(parsed.data)) {
     const depotId = steamIdStringSchema.safeParse(id)
@@ -81,9 +68,45 @@ export function createHistoryAnchor(
     })
   }
   return {
-    changeId: change.changeId,
-    eventId: historyEventId(change),
+    changeId: changeId.data,
     buildId: parsed.data.branches.public.buildid,
     depots: depots.sort((a, b) => a.depotId - b.depotId),
   }
+}
+
+export function getCurrentPublicBuild(
+  product: ProductInfo,
+): PublicBuildSnapshot | null {
+  const build = readPublicBuild(product)
+  if (!build) return null
+  const depots = build.depots.flatMap(({ manifestId, ...depot }) =>
+    manifestId === null ? [] : [{ ...depot, manifestId }],
+  )
+  return depots.length ? { ...build, depots } : null
+}
+
+export function createHistoryAnchor(
+  product: ProductInfo,
+  changes: HistoryChange[],
+  currentChangeId: string | null,
+): HistoryAnchor | null {
+  const build = readPublicBuild(product)
+  if (!build) return null
+  const matches = changes.filter((change) => change.changeId === build.changeId)
+  // A header revision describes the end of this page. Without that provenance,
+  // a reused changelist number cannot identify which dated event Steam matches.
+  const change =
+    currentChangeId === build.changeId
+      ? changes.at(-1)
+      : matches.length === 1
+        ? matches[0]
+        : null
+  return change
+    ? {
+        changeId: change.changeId,
+        eventId: historyEventId(change),
+        buildId: build.buildId,
+        depots: build.depots,
+      }
+    : null
 }

@@ -21,6 +21,7 @@ export interface ApplicationDepotInput {
   depotId: number
   ownerAppId: number
   manifestId: string
+  buildId?: string
   pinned?: boolean
   manifestPath: string
   depotKey: Buffer
@@ -68,6 +69,7 @@ export class DepotDownloadService {
           depotId: input.depotId,
           ownerAppId: input.ownerAppId,
           pinned: input.pinned,
+          buildId: input.buildId,
           manifest: await loaded.manifest,
         }
       }),

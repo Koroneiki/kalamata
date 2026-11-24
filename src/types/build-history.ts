@@ -13,6 +13,13 @@ export const historicalDepotSchema = z.strictObject({
 
 export const historicalDepotsSchema = z.array(historicalDepotSchema).min(1)
 
+export const publicBuildSnapshotSchema = z.strictObject({
+  buildId: manifestIdSchema,
+  changeId: manifestIdSchema,
+  depots: historicalDepotsSchema,
+})
+export type PublicBuildSnapshot = z.infer<typeof publicBuildSnapshotSchema>
+
 export const gameBuildSchema = z.strictObject({
   branch: z.literal('public'),
   buildId: manifestIdSchema,

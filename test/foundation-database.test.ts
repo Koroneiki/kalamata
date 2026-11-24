@@ -106,7 +106,14 @@ describe('foundation database', () => {
     let db = await openDatabaseAtMigration(13)
     db.addLibraryEntry(10, 1000)
     db.addManifest(20, '123')
-    db.recordInstalledDepot(10, root!, 20, '123', 2000)
+    db.sqlite
+      .query('UPDATE library SET install_path = ? WHERE app_id = 10')
+      .run(root!)
+    db.sqlite
+      .query(
+        "INSERT INTO library_depot_installs (app_id, depot_id, installed_manifest_id, mount_index, owner_app_id, updated_at) VALUES (10, 20, '123', 0, 10, 2000)",
+      )
+      .run()
     db.close()
     database = undefined
 
@@ -194,7 +201,14 @@ describe('foundation database', () => {
     let db = await openDatabaseAtMigration(10)
     db.addLibraryEntry(10, 1000)
     db.addManifest(20, '123')
-    db.recordInstalledDepot(10, root!, 20, '123')
+    db.sqlite
+      .query('UPDATE library SET install_path = ? WHERE app_id = 10')
+      .run(root!)
+    db.sqlite
+      .query(
+        "INSERT INTO library_depot_installs (app_id, depot_id, installed_manifest_id, mount_index, owner_app_id, updated_at) VALUES (10, 20, '123', 0, 10, 2000)",
+      )
+      .run()
     db.setDepotPinned(10, 20, true)
     db.sqlite
       .query(
@@ -233,6 +247,7 @@ describe('foundation database', () => {
       }),
     ])
     expect(db.getApplicationQueueItems()[0]?.historicalDepots).toBeUndefined()
+    expect(db.getApplicationQueueItems()[0]?.historicalBuildId).toBeUndefined()
     expect(
       db.sqlite
         .query<{ count: number }, []>(

@@ -15,6 +15,7 @@ import {
   ApplicationTransactionError,
   type ApplicationTransactionCrashBoundary,
   type DesiredApplicationDepot,
+  type RunApplicationTransactionOptions,
 } from '../../../../../src/backend/depot/install/transaction/types.ts'
 import {
   archiveUnresolvedApplicationTransaction,
@@ -633,11 +634,17 @@ describe('application filesystem transactions', () => {
       await writeFile(join(directory, 'game.bin'), 'old')
       const old = depot(10, '1', { 'game.bin': 'old' })
       const desired = depot(10, '2', { 'game.bin': 'new' })
-      let sqlite = 0
+      desired.buildId = '123'
+      const buildIds: Array<string | undefined> = []
+      const reconcile: RunApplicationTransactionOptions['reconcile'] = async ([
+        record,
+      ]) => {
+        buildIds.push(record?.buildId)
+      }
 
       await expect(
         run(directory, [old], [desired], {
-          reconcile: async () => void sqlite++,
+          reconcile,
           testCrashAt: (at) => {
             if (at === boundary) throw new Error(`crash at ${at}`)
           },
@@ -650,14 +657,14 @@ describe('application filesystem transactions', () => {
       await recoverApplicationTransaction(directory, {
         dataRoot: directory,
         appId: 100,
-        reconcile: async () => void sqlite++,
+        reconcile,
       })
       expect(await text('game.bin')).toBe('new')
       expect(
         (desired.client.downloadChunk as ReturnType<typeof mock>).mock.calls
           .length,
       ).toBe(callsBeforeRecovery)
-      expect(sqlite).toBe(1)
+      expect(buildIds).toEqual(['123'])
       expect(await transactionEntries()).toEqual([])
     })
   }

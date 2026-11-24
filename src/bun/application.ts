@@ -623,15 +623,7 @@ startup = (async () => {
           database.reconcileInstalledDepots(
             entry.appId,
             entry.installPath!,
-            desired.map(
-              ({ depotId, manifestId, pinned, mountIndex, ownerAppId }) => ({
-                depotId,
-                manifestId,
-                pinned,
-                mountIndex,
-                ownerAppId,
-              }),
-            ),
+            desired,
           ),
       })
       const resumable = await getResumableApplicationTransaction(

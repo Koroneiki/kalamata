@@ -68,6 +68,7 @@ export const libraryDepotInstalls = sqliteTable(
       .references(() => library.appId, { onDelete: 'cascade' }),
     depotId: integer('depot_id').notNull(),
     installedManifestId: text('installed_manifest_id').notNull(),
+    buildId: text('build_id'),
     pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
     mountIndex: integer('mount_index').notNull(),
     ownerAppId: integer('owner_app_id'),
@@ -171,6 +172,7 @@ export const applicationQueueItems = sqliteTable(
     position: integer('position').notNull(),
     createdAt: integer('created_at').notNull(),
     historicalDepots: text('historical_depots'),
+    historicalBuildId: text('historical_build_id'),
   },
   (table) => [
     unique('application_queue_items_app_id_unique').on(table.appId),

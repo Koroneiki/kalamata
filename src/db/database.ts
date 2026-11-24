@@ -38,6 +38,7 @@ export interface ManifestRow {
 export interface InstallRow {
   depotId: number
   installedManifestId: string
+  buildId?: string
   pinned?: boolean
   mountIndex: number
   ownerAppId: number | null
@@ -51,6 +52,7 @@ export interface ApplicationQueueItem {
   depotIds: number[]
   manifestTargets?: DepotManifestTarget[]
   historicalDepots?: HistoricalDepot[]
+  historicalBuildId?: string
   createdAt: number
 }
 
@@ -61,6 +63,7 @@ interface ApplicationQueueItemRow {
   installPath: string
   createdAt: number
   historicalDepots: string | null
+  historicalBuildId: string | null
 }
 
 interface ApplicationQueueDepotRow {
@@ -277,11 +280,21 @@ export class KalamataDatabase {
 
   getInstalls(appId: number): InstallRow[] {
     return this.sqlite
-      .query<Omit<InstallRow, 'pinned'> & { pinned: number }, [number]>(
-        'SELECT depot_id AS depotId, installed_manifest_id AS installedManifestId, pinned, mount_index AS mountIndex, owner_app_id AS ownerAppId FROM library_depot_installs WHERE app_id = ? ORDER BY mount_index',
+      .query<
+        Omit<InstallRow, 'pinned' | 'buildId'> & {
+          pinned: number
+          buildId: string | null
+        },
+        [number]
+      >(
+        'SELECT depot_id AS depotId, installed_manifest_id AS installedManifestId, build_id AS buildId, pinned, mount_index AS mountIndex, owner_app_id AS ownerAppId FROM library_depot_installs WHERE app_id = ? ORDER BY mount_index',
       )
       .all(appId)
-      .map((row) => ({ ...row, pinned: Boolean(row.pinned) }))
+      .map(({ buildId, ...row }) => {
+        const install: InstallRow = { ...row, pinned: Boolean(row.pinned) }
+        if (buildId !== null) install.buildId = buildId
+        return install
+      })
   }
 
   // Used through startup wiring and narrow ColdClient service contracts.
@@ -441,7 +454,7 @@ export class KalamataDatabase {
   getApplicationQueueItems(): ApplicationQueueItem[] {
     const rows = this.sqlite
       .query<ApplicationQueueItemRow, []>(
-        'SELECT id, app_id AS appId, kind, install_path AS installPath, created_at AS createdAt, historical_depots AS historicalDepots FROM application_queue_items ORDER BY position',
+        'SELECT id, app_id AS appId, kind, install_path AS installPath, created_at AS createdAt, historical_depots AS historicalDepots, historical_build_id AS historicalBuildId FROM application_queue_items ORDER BY position',
       )
       .all()
     if (rows.length === 0) return []
@@ -562,7 +575,7 @@ export class KalamataDatabase {
   ): void {
     this.sqlite
       .query(
-        'INSERT INTO application_queue_items (id, app_id, kind, install_path, position, created_at, historical_depots) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO application_queue_items (id, app_id, kind, install_path, position, created_at, historical_depots, historical_build_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       )
       .run(
         item.id,
@@ -572,6 +585,7 @@ export class KalamataDatabase {
         position,
         item.createdAt,
         item.historicalDepots ? JSON.stringify(item.historicalDepots) : null,
+        item.historicalBuildId ?? null,
       )
     const manifests = new Map(
       item.manifestTargets?.map(({ depotId, manifestId }) => [
@@ -640,7 +654,7 @@ export class KalamataDatabase {
         .run(installPath, appId)
       this.sqlite
         .query(
-          'INSERT INTO library_depot_installs (app_id, depot_id, installed_manifest_id, mount_index, owner_app_id, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(app_id, depot_id) DO UPDATE SET installed_manifest_id = excluded.installed_manifest_id, owner_app_id = excluded.owner_app_id, updated_at = excluded.updated_at',
+          'INSERT INTO library_depot_installs (app_id, depot_id, installed_manifest_id, mount_index, owner_app_id, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(app_id, depot_id) DO UPDATE SET installed_manifest_id = excluded.installed_manifest_id, build_id = NULL, owner_app_id = excluded.owner_app_id, updated_at = excluded.updated_at',
         )
         .run(
           appId,
@@ -663,6 +677,7 @@ export class KalamataDatabase {
     depots: ReadonlyArray<{
       depotId: number
       manifestId: string
+      buildId?: string
       pinned?: boolean
       mountIndex: number
       ownerAppId?: number
@@ -673,9 +688,16 @@ export class KalamataDatabase {
     const unique = new Set(depots.map(({ depotId }) => depotId))
     if (unique.size !== depots.length)
       throw new Error('Installed depots must not contain duplicates')
-    for (const { depotId, manifestId, mountIndex, ownerAppId } of depots) {
+    for (const {
+      depotId,
+      manifestId,
+      buildId,
+      mountIndex,
+      ownerAppId,
+    } of depots) {
       validateId(depotId, 'depotId')
       validateManifestId(manifestId)
+      if (buildId !== undefined) validateManifestId(buildId)
       if (!Number.isSafeInteger(mountIndex) || mountIndex < 0)
         throw new Error('mountIndex must be a non-negative integer')
       if (ownerAppId !== undefined) validateId(ownerAppId, 'ownerAppId')
@@ -699,11 +721,12 @@ export class KalamataDatabase {
         .query('DELETE FROM library_depot_installs WHERE app_id = ?')
         .run(appId)
       const insert = this.sqlite.query(
-        'INSERT INTO library_depot_installs (app_id, depot_id, installed_manifest_id, pinned, mount_index, owner_app_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO library_depot_installs (app_id, depot_id, installed_manifest_id, build_id, pinned, mount_index, owner_app_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       )
       for (const {
         depotId,
         manifestId,
+        buildId,
         pinned,
         mountIndex,
         ownerAppId,
@@ -712,6 +735,7 @@ export class KalamataDatabase {
           appId,
           depotId,
           manifestId,
+          buildId ?? null,
           pinned ?? false,
           mountIndex,
           ownerAppId ?? appId,
@@ -761,10 +785,16 @@ function validateQueueManifestTargets(
   {
     manifestTargets: targets = [],
     historicalDepots,
+    historicalBuildId,
     kind,
   }: ApplicationQueueItem,
   depotIds: Set<number>,
 ): void {
+  if (historicalBuildId !== undefined) {
+    validateManifestId(historicalBuildId)
+    if (!historicalDepots)
+      throw new Error('Historical build requires historical depot targets')
+  }
   if (new Set(targets.map(({ depotId }) => depotId)).size !== targets.length)
     throw new Error('Manifest targets must not contain duplicate depots')
   for (const { depotId, manifestId } of targets) {
@@ -787,7 +817,7 @@ function validateQueueManifestTargets(
 }
 
 function queueItemFromRows(
-  { historicalDepots, ...row }: ApplicationQueueItemRow,
+  { historicalDepots, historicalBuildId, ...row }: ApplicationQueueItemRow,
   depots: ApplicationQueueDepotRow[],
 ): ApplicationQueueItem {
   const manifestTargets = depots.flatMap(({ depotId, manifestId }) =>
@@ -802,5 +832,6 @@ function queueItemFromRows(
     item.historicalDepots = historicalDepotsSchema.parse(
       JSON.parse(historicalDepots),
     )
+  if (historicalBuildId !== null) item.historicalBuildId = historicalBuildId
   return item
 }

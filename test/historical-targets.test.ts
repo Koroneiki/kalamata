@@ -381,7 +381,9 @@ test('historical target strings reach preview, durable queue restart and committ
     desiredDepotIds: selected,
     manifestTargets: targets,
     historicalDepots,
+    historicalBuildId: known.buildId,
   })
+  expect(preview.build).toEqual({ currentId: null, targetId: known.buildId })
   expect(
     preview.depots
       .map(({ depotId, targetManifestId }) => ({
@@ -401,6 +403,7 @@ test('historical target strings reach preview, durable queue restart and committ
       depotIds: selected,
       manifestTargets: targets,
       historicalDepots,
+      historicalBuildId: known.buildId,
       createdAt: 1,
     },
     true,
@@ -416,10 +419,18 @@ test('historical target strings reach preview, durable queue restart and committ
   expect(restarted.getApplicationQueueItems()[0]?.historicalDepots).toEqual(
     historicalDepots,
   )
+  expect(restarted.getApplicationQueueItems()[0]?.historicalBuildId).toBe(
+    known.buildId,
+  )
   const restored = new DownloadQueueCoordinator(steam, restarted)
   await restored.startPending()
   await waitForTerminal(restored)
   expect(restored.getOperationState().status).toBe('completed')
+  expect(
+    restarted
+      .getInstalls(APP_ID)
+      .find(({ ownerAppId }) => ownerAppId === APP_ID)?.buildId,
+  ).toBe(known.buildId)
   expect(
     restarted
       .getInstalls(APP_ID)

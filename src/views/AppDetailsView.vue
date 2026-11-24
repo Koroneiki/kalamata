@@ -55,9 +55,10 @@ import {
 } from '@/stores/depot-operation-drafts'
 import { useOperationStore } from '@/stores/operation'
 import { useColdClientOperationStore } from '@/stores/cold-client-operation'
-import type { AppDepot } from '@/types/rpc'
+import type { AppDepot, AppDetails } from '@/types/rpc'
 import type { ColdClientSetupMode } from '@/types/cold-client'
 import { filterDepots } from '@/utils/depots'
+import { publicReviewResources } from '@/utils/depot-operation'
 
 import { steamIdStringSchema } from '@/types/schemas'
 
@@ -103,6 +104,9 @@ const { data, error, isPending, refetch } = useQuery(() => ({
 const selectedPath = ref('')
 const artworkFailed = ref(false)
 const dialogOpen = ref(false)
+const reviewingCurrentBuild = ref(false)
+const currentBuildError = ref('')
+const emptyManifestTargets = new Map<number, string>()
 const gameSettingsOpen = ref(false)
 const removeDialogOpen = ref(false)
 const removeColdClientDialogOpen = ref(false)
@@ -214,6 +218,8 @@ watch(
       const appChanged = loadedAppId.value !== app.appId
       loadedAppId.value = app.appId
       if (appChanged) {
+        currentBuildError.value = ''
+        reviewingCurrentBuild.value = false
         gameSettingsOpen.value = false
         removeColdClientDialogOpen.value = false
         coldClientSetupOpen.value = false
@@ -346,14 +352,69 @@ const primaryActionLabel = computed(() => {
     : 'Installed'
 })
 const operationBusy = computed(() => operation.isAppInDownloads(appId.value))
+const prepareCurrentBuild = useMutation({
+  mutation: async ({
+    app,
+    selection,
+  }: {
+    app: AppDetails
+    selection: number[]
+  }) => {
+    await resourceAcquisition.acquireRequiredResources(
+      app.appId,
+      publicReviewResources(app.depots, selection),
+    )
+    if (appId.value !== app.appId) return
+    if (
+      operationBusy.value ||
+      JSON.stringify(selection) !== JSON.stringify(selectedDepotIds.value)
+    )
+      throw new Error(
+        'Depot selection changed. Review the current build again.',
+      )
+    reviewingCurrentBuild.value = true
+    dialogOpen.value = true
+  },
+  onError: (error, { app }) => {
+    if (appId.value === app.appId)
+      currentBuildError.value =
+        error instanceof Error ? error.message : String(error)
+  },
+})
+const preparingCurrentBuild = prepareCurrentBuild.isLoading
 const historicalBuild = useHistoricalBuild({
   app: () => data.value,
   selectedDepotIds: () => selectedDepotIds.value,
-  busy: () => operationBusy.value,
+  busy: () => operationBusy.value || preparingCurrentBuild.value,
   confirm: () => {
     dialogOpen.value = true
   },
 })
+const depotActionBusy = computed(
+  () =>
+    operationBusy.value ||
+    historicalBuild.acquiring.value ||
+    preparingCurrentBuild.value,
+)
+const canUseBuilds = computed(
+  () => data.value?.inLibrary === true && !depotActionBusy.value,
+)
+const canReviewCurrentBuild = computed(
+  () => canUseBuilds.value && selectedDepotIds.value.length > 0,
+)
+const dialogManifestTargets = computed(() =>
+  reviewingCurrentBuild.value
+    ? emptyManifestTargets
+    : customManifestTargets.value,
+)
+const dialogHistoricalBuild = computed(() =>
+  reviewingCurrentBuild.value
+    ? undefined
+    : depotDrafts.get(appId.value)?.historicalBuild,
+)
+const buildActionError = computed(
+  () => currentBuildError.value || historicalBuild.error.value,
+)
 const repairRequiredForApp = computed(() =>
   operation.isRepairRequired(appId.value),
 )
@@ -385,18 +446,13 @@ const hasGameSettings = computed(
   () => hasLocalInstallationActions.value || hasColdClient.value,
 )
 const canOpenDownload = computed(() => {
-  if (
-    !data.value?.inLibrary ||
-    operationBusy.value ||
-    historicalBuild.acquiring.value
-  )
-    return false
-  if (!data.value.installPath)
+  const app = data.value
+  if (!app || !canUseBuilds.value) return false
+  if (!app.installPath)
     return selectedDepotIds.value.some(
       (depotId) =>
         customManifestTargets.value.has(depotId) ||
-        data.value?.depots.find((depot) => depot.depotId === depotId)
-          ?.selectable,
+        app.depots.find((depot) => depot.depotId === depotId)?.selectable,
     )
   return primaryActionLabel.value !== 'Installed'
 })
@@ -407,8 +463,16 @@ function openDownload() {
   dialogOpen.value = true
 }
 
+function reviewCurrentBuild() {
+  const app = data.value
+  if (!app || !canReviewCurrentBuild.value) return
+  currentBuildError.value = ''
+  prepareCurrentBuild.mutate({ app, selection: [...selectedDepotIds.value] })
+}
+
 function setDownloadDialogOpen(open: boolean) {
   dialogOpen.value = open
+  if (!open) reviewingCurrentBuild.value = false
 }
 
 async function invalidateDetailsAndLibrary(id = appId.value) {
@@ -691,9 +755,7 @@ async function browseLocalFiles() {
             :depots="selectionDepots"
             :selected-depot-ids="selectedDepotIds"
             :read-only="!data.inLibrary"
-            :selection-pending="
-              operationBusy || historicalBuild.acquiring.value
-            "
+            :selection-pending="depotActionBusy"
             :acquiring-depot-ids="acquiringDepotIds"
             :automatic-resource-acquisition="automaticResourceAcquisition"
             :custom-manifest-targets="customManifestTargets"
@@ -712,10 +774,13 @@ async function browseLocalFiles() {
             :key="appId"
             :app="data"
             :state="buildHistory"
-            :can-use="data.inLibrary && !operationBusy"
+            :can-use="canUseBuilds"
+            :can-review-current="canReviewCurrentBuild"
+            :preparing-current="preparingCurrentBuild"
             :acquiring-build-id="historicalBuild.acquiringBuildId.value"
-            :install-error="historicalBuild.error.value"
+            :install-error="buildActionError"
             @use-build="historicalBuild.useBuild"
+            @use-current="reviewCurrentBuild"
           />
         </section>
 
@@ -724,8 +789,8 @@ async function browseLocalFiles() {
             :open="dialogOpen"
             :app="{ ...data, depots: visibleDepots }"
             :selected-depot-ids="selectedDepotIds"
-            :custom-manifest-targets="customManifestTargets"
-            :historical-build="depotDrafts.get(appId)?.historicalBuild"
+            :custom-manifest-targets="dialogManifestTargets"
+            :historical-build="dialogHistoricalBuild"
             @update:open="setDownloadDialogOpen"
             @update:selected-depot-ids="correctSelectedDepots"
             @download-started="focusDownloadQueue"

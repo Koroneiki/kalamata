@@ -5,7 +5,7 @@ import type {
 import type { BackgroundDownloadsSnapshot } from './background-downloads.ts'
 import type { RpcRequests } from './rpc-schemas.ts'
 import type { DownloadHistoryEntry } from './download-history.ts'
-import type { HistoricalDepot } from './build-history.ts'
+import type { HistoricalDepot, PublicBuildSnapshot } from './build-history.ts'
 
 export interface AppSummary {
   appId: number
@@ -93,6 +93,7 @@ export interface AppDetails extends AppSummary {
   installPath: string | null
   installedDepotIds: number[]
   depots: AppDepot[]
+  currentPublicBuild?: PublicBuildSnapshot | null
 }
 
 export interface AvailableUpdateCandidate {
@@ -131,6 +132,7 @@ export interface StartDownloadRequest {
   depotIds: number[]
   manifestTargets?: DepotManifestTarget[]
   historicalDepots?: HistoricalDepot[]
+  historicalBuildId?: string
 }
 
 export interface QueueDepotUpdateRequest {
@@ -138,6 +140,7 @@ export interface QueueDepotUpdateRequest {
   desiredDepotIds: number[]
   manifestTargets?: DepotManifestTarget[]
   historicalDepots?: HistoricalDepot[]
+  historicalBuildId?: string
   priority?: boolean
 }
 
@@ -146,6 +149,7 @@ export interface PreviewApplicationOperationRequest {
   desiredDepotIds: number[]
   manifestTargets?: DepotManifestTarget[]
   historicalDepots?: HistoricalDepot[]
+  historicalBuildId?: string
 }
 
 export interface DepotManifestTarget {
@@ -154,6 +158,7 @@ export interface DepotManifestTarget {
 }
 
 export interface ApplicationOperationPreview {
+  build?: { currentId: string | null; targetId: string | null }
   overlaps: Array<{
     depotId: number
     overriddenByDepotIds: number[]

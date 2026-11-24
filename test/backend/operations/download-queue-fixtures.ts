@@ -53,11 +53,7 @@ export async function setupDownloadQueue(): Promise<DownloadQueueFixture> {
   await mkdir(installPath)
   database.addLibraryEntry(APP_ID)
   for (const depot of DEPOTS) {
-    const relativePath = database.addManifest(depot.depotId, depot.manifestId)
-    await writeFile(
-      join(root, relativePath),
-      encodeManifest(syntheticManifest(depot.depotId, depot.manifestId)),
-    )
+    await addQueueManifest(database, depot.depotId, depot.manifestId)
     database.setDepotKey(depot.depotId, depot.key)
   }
   return {
@@ -69,6 +65,18 @@ export async function setupDownloadQueue(): Promise<DownloadQueueFixture> {
       await removeTemporaryDirectory(root)
     },
   }
+}
+
+export async function addQueueManifest(
+  database: KalamataDatabase,
+  depotId: number,
+  manifestId: string,
+) {
+  const relativePath = database.addManifest(depotId, manifestId)
+  await writeFile(
+    join(database.dataRoot, relativePath),
+    encodeManifest(syntheticManifest(depotId, manifestId)),
+  )
 }
 
 function syntheticManifest(depotId: number, manifestId: string): DepotManifest {
@@ -168,12 +176,13 @@ export async function successfulReconciliation(
   options: ReconcileApplicationOptions,
 ): Promise<ApplicationTransactionResult> {
   const desired: ApplicationDepotRecord[] = options.desiredDepots.map(
-    ({ depotId, manifestId, pinned, ownerAppId }, mountIndex) => ({
+    ({ depotId, manifestId, pinned, ownerAppId, buildId }, mountIndex) => ({
       depotId,
       manifestId,
       pinned,
       mountIndex,
       ownerAppId,
+      buildId,
     }),
   )
   await options.reconcile(desired)
@@ -276,11 +285,20 @@ function product(
 export function products(
   dlcManifestId: string = DEPOTS[1].manifestId,
   basePlatform = 'windows',
+  live?: { buildId: `${number}`; manifestId: string; changeId: number },
 ): ProductInfoResult {
-  return {
-    baseProduct: product(APP_ID, `${APP_ID}`, {
-      [DEPOTS[0].depotId]: depotMetadata(DEPOTS[0].manifestId, basePlatform),
+  const baseProduct = product(APP_ID, `${APP_ID}`, {
+    [DEPOTS[0].depotId]: depotMetadata(
+      live?.manifestId ?? DEPOTS[0].manifestId,
+      basePlatform,
+    ),
+    ...(live && {
+      branches: { public: { buildid: live.buildId, timeupdated: '1' } },
     }),
+  })
+  if (live) baseProduct.changenumber = live.changeId
+  return {
+    baseProduct,
     listedDlcAppIds: [DLC_APP_ID],
     dlcProducts: [
       product(DLC_APP_ID, `${DLC_APP_ID}`, {

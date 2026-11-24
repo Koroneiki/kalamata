@@ -90,11 +90,13 @@ const manifestTargets = computed(() =>
       : [],
   ),
 )
-const historicalDepots = computed(() =>
-  props.historicalBuild?.configuration?.depots.filter(({ depotId }) =>
-    props.selectedDepotIds.includes(depotId),
+const operationTargets = computed(() => ({
+  manifestTargets: manifestTargets.value,
+  historicalBuildId: props.historicalBuild?.buildId,
+  historicalDepots: props.historicalBuild?.configuration?.depots.filter(
+    ({ depotId }) => props.selectedDepotIds.includes(depotId),
   ),
-)
+}))
 const historicalError = computed(() => {
   try {
     validateHistoricalDraft(
@@ -187,7 +189,7 @@ async function requestPreview() {
   const request = ++previewRequest
   const requestKey = currentPreviewKey.value
   const desiredDepotIds = [...props.selectedDepotIds]
-  const requestedManifestTargets = [...manifestTargets.value]
+  const targets = operationTargets.value
   previewLoading.value = true
   pendingPreviewKey.value = requestKey
   preview.value = null
@@ -197,20 +199,19 @@ async function requestPreview() {
     validateHistoricalDraft(
       props.app,
       desiredDepotIds,
-      requestedManifestTargets,
+      targets.manifestTargets,
       props.historicalBuild,
     )
     const result = await previewApplicationOperation({
       appId: props.app.appId,
       desiredDepotIds,
-      manifestTargets: requestedManifestTargets,
-      historicalDepots: historicalDepots.value,
+      ...targets,
     })
     if (request === previewRequest && requestKey === currentPreviewKey.value) {
       validateHistoricalDraft(
         props.app,
         desiredDepotIds,
-        requestedManifestTargets,
+        targets.manifestTargets,
         props.historicalBuild,
       )
       const fullyOverridden = new Set(
@@ -274,10 +275,11 @@ async function submit() {
   if (!canStart.value) return
   starting.value = true
   try {
+    const targets = operationTargets.value
     validateHistoricalDraft(
       props.app,
       props.selectedDepotIds,
-      manifestTargets.value,
+      targets.manifestTargets,
       props.historicalBuild,
     )
     if (isFirstInstall.value) {
@@ -285,15 +287,13 @@ async function submit() {
         appId: props.app.appId,
         installPath: selectedPath.value,
         depotIds: props.selectedDepotIds,
-        manifestTargets: manifestTargets.value,
-        historicalDepots: historicalDepots.value,
+        ...targets,
       })
     } else {
       await operation.reconcile({
         appId: props.app.appId,
         desiredDepotIds: props.selectedDepotIds,
-        manifestTargets: manifestTargets.value,
-        historicalDepots: historicalDepots.value,
+        ...targets,
         priority: props.priority,
       })
     }
@@ -319,9 +319,21 @@ async function submit() {
       </DialogHeader>
 
       <div class="min-w-0 space-y-6 overflow-y-auto px-5 py-5 sm:px-6">
-        <p v-if="historicalBuild" class="text-muted-foreground text-sm">
-          Build {{ historicalBuild.buildId }}
-        </p>
+        <dl
+          v-if="preview?.build && confirmationLabel !== 'Uninstall'"
+          class="text-sm"
+        >
+          <dt class="text-muted-foreground">Base game build</dt>
+          <dd
+            class="mt-1 flex flex-wrap items-center gap-x-2 font-mono break-all tabular-nums"
+          >
+            <template v-if="!isFirstInstall">
+              <span>{{ preview.build.currentId ?? 'Unknown' }}</span>
+              <span class="text-muted-foreground">→</span>
+            </template>
+            <span>{{ preview.build.targetId ?? 'Unknown' }}</span>
+          </dd>
+        </dl>
         <DownloadInstallDirectorySection
           :install-path="app.installPath"
           :selected-path="displayedPath"

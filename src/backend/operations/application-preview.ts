@@ -18,6 +18,7 @@ import type {
 import { manifestPathKey } from '../depot/manifests/manifest-utils.ts'
 import type { ApplicationOperationPreview } from '../../types/rpc.ts'
 import type { ApplicationPlan } from './application-planner.ts'
+import { plannedBuildId } from './application-build.ts'
 
 export async function previewApplicationOperation(
   appId: number,
@@ -30,7 +31,13 @@ export async function previewApplicationOperation(
   ])
   const installed = loaded.slice(0, plan.installedDepots.length)
   const desired = loaded.slice(plan.installedDepots.length)
-  return compareApplicationManifests(appId, installed, desired)
+  return {
+    ...compareApplicationManifests(appId, installed, desired),
+    build: {
+      currentId: plannedBuildId(appId, plan.installedDepots),
+      targetId: plannedBuildId(appId, plan.desiredDepots),
+    },
+  }
 }
 
 type Projection = Map<string, ProjectionEntry>

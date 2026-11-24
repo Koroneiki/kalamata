@@ -11,6 +11,7 @@ import { validateManagedManifest } from '../../db/manifest-files.ts'
 import { depotKeyFromHex } from '../../db/validation.ts'
 import type { ProductInfo, ProductInfoResult } from '../steam/types.ts'
 import { manifestIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
+import { getCurrentPublicBuild } from './build-history/anchor.ts'
 
 type SteamValue = z.infer<typeof steamValueSchema>
 type SteamRecord = z.infer<typeof recordSchema>
@@ -137,6 +138,7 @@ export async function normalizeAppDetails(
     installPath: library?.installPath ?? null,
     installedDepotIds: installedRows.map(({ depotId }) => depotId),
     depots,
+    currentPublicBuild: getCurrentPublicBuild(product),
   }
 }
 

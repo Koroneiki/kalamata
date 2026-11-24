@@ -86,6 +86,7 @@ export function desiredRecords(
     pinned: depot.pinned ?? false,
     mountIndex,
     ownerAppId: depot.ownerAppId ?? depot.appId,
+    buildId: depot.buildId,
   }))
 }
 

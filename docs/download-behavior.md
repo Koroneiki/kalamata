@@ -62,11 +62,15 @@ After the operation queue initializes, Kalamata checks library applications that
 
 An application has one available update when at least one installed, unpinned base-game or direct-DLC depot has a published public manifest different from its installed manifest. Uninstalled, pinned, unavailable, unknown, unused, and redistributable depots do not qualify. The displayed total is known only when Steam reports a download size for every outdated depot. Applications already represented by current, pending, paused, resumable, or repair-required work are hidden from Available updates.
 
+An unchanged build ID does not prevent a manifest update, and a build ID change alone is not a download. The confirmation shows the installed and planned base-game build IDs alongside the depot changes, including `123 → 123` for a same-build patch. A build ID is recorded when its manifests commit; existing installs and mixed or custom targets show **Unknown** when their build cannot be established. Changes to independent DLC alone do not change the recorded base-game build.
+
 Reviewing an update fetches fresh application details and rejects a candidate whose installation, ownership, pin, or public target changed. Kalamata then acquires missing keys and manifests through the normal acquisition path and opens the existing depot confirmation dialog with every installed depot selected. The review does not pin discovered public targets. Only confirmation submits a prioritized reconcile operation; preparation failure or closing the dialog leaves the candidate available and creates no queue item.
 
 ## Public build history and historical installs
 
 The game's **Build history** section lists known public-branch builds. Opening the game checks SteamDB's patch-notes RSS feed in the background. Successful discovery is reused for the current webview session; a failed check can retry when the game is reopened. RSS supplies build IDs, titles, and dates, not complete historical depot configurations. It does not block saved history or imports. Build history is separate from the download activity history above.
+
+The **Current public build** comes directly from Steam Product Info and does not require RSS or an HTML import. It shows the latest known Steam changelist separately from imported releases, which can have different depot manifests under the same build ID. **Review current build** uses the ordinary install/update path for the selected depots and respects existing pins; it does not create historical overrides.
 
 Use **Import from SteamDB** to load the game's depot-filtered history in a separate window. Complete verification or sign in if prompted; close the window to cancel. Alternatively, use **SteamDB** to open that history in your browser, save the fully loaded page as HTML, then choose **Import history HTML**. The saved page must belong to the same Steam App ID. File import reads the HTML without executing scripts or loading its assets and is limited to changelists present in the file.
 
