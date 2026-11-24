@@ -41,7 +41,7 @@ const REQUEST_CODE_SOURCES = [
       `https://20770407.xyz/manifest/${depotId}/${gid}`,
   },
   {
-    name: 'ManifestDeX',
+    name: 'manifestdex',
     url: (gid: string) => `https://manifest.manifestdex.com/${gid}`,
     headers: { 'User-Agent': 'ManifestDeX/1.0' },
   },
@@ -225,6 +225,7 @@ export class ManifestAcquisitionService {
           manifest: await this.downloadFromSteam(
             request,
             code,
+            source.name,
             signal,
             context,
           ),
@@ -279,6 +280,7 @@ export class ManifestAcquisitionService {
   private async downloadFromSteam(
     request: AcquireManifestRequest,
     requestCode: string,
+    requestCodeSource: string,
     signal: AbortSignal,
     context?: JobContext,
   ): Promise<AcquiredManifest> {
@@ -311,7 +313,7 @@ export class ManifestAcquisitionService {
       throw new Error(`Steam manifest download failed (${response.status})`)
     }
 
-    context?.setSource('Steam CDN')
+    context?.setSource('Steam CDN', requestCodeSource)
     let body: Buffer
     if (context) {
       try {

@@ -14,7 +14,7 @@ export interface JobContext {
     transferredBytes?: number,
     totalBytes?: number | null,
   ) => void
-  setSource: (source: string) => void
+  setSource: (source: string, historyDetail?: string) => void
   beginPublish: () => void
   omitCompletion: () => void
 }
@@ -47,6 +47,7 @@ interface JobRecord {
   controller: AbortController
   workspace: string
   groupKey?: string
+  historySources: Map<string, Set<string>>
   tasks: JobTask[]
   completion: Promise<void>
   complete: () => void
@@ -61,6 +62,7 @@ interface JobTask {
   status: 'queued' | 'active' | 'completed' | 'failed'
   transferredBytes: number
   totalBytes: number | null
+  sourceHistoryDetail?: string
   completionVisibility?: 'omit' | 'keep'
   value?: JobResult
   error?: Error
@@ -279,6 +281,7 @@ export class BackgroundDownloadCoordinator {
       completion,
       complete,
       publishing: false,
+      historySources: new Map(),
     }
     if (definition.groupKey) record.groupKey = definition.groupKey
     return record
@@ -368,10 +371,20 @@ export class BackgroundDownloadCoordinator {
       task.status = 'failed'
       task.error = cause instanceof Error ? cause : new Error(String(cause))
     }
+    this.recordHistorySource(record, task)
     if (record.groupKey) {
       this.syncManifestProgress(record)
       this.notify()
     }
+  }
+
+  private recordHistorySource(record: JobRecord, task: JobTask): void {
+    // Keep provider details next to their source even when a group switches sources.
+    const { source } = record.state
+    if (!source) return
+    const details = record.historySources.get(source) ?? new Set<string>()
+    if (task.sourceHistoryDetail) details.add(task.sourceHistoryDetail)
+    record.historySources.set(source, details)
   }
 
   private prepareTask(record: JobRecord, task: JobTask): void {
@@ -410,7 +423,7 @@ export class BackgroundDownloadCoordinator {
         }
         this.notify()
       },
-      setSource: (source) => {
+      setSource: (source, historyDetail) => {
         if (record.state.status !== 'active') return
         // Byte counts belong to the current provider, not a previous fallback.
         if (record.state.source !== source) {
@@ -424,6 +437,7 @@ export class BackgroundDownloadCoordinator {
           }
         }
         record.state.source = source
+        task.sourceHistoryDetail = historyDetail
         this.notify()
       },
       beginPublish: () => {
@@ -520,9 +534,14 @@ export class BackgroundDownloadCoordinator {
     if (
       failed.length ||
       record.tasks.some((task) => task.completionVisibility !== 'omit')
-    )
-      this.finished({ ...record.state })
-    else this.#jobs.delete(record.state.id)
+    ) {
+      const source = record.historySources.size
+        ? [...record.historySources]
+            .flatMap(([name, details]) => [name, ...details])
+            .join(' · ')
+        : record.state.source
+      this.finished({ ...record.state, source })
+    } else this.#jobs.delete(record.state.id)
     this.notify()
     record.complete()
     this.startNext()

@@ -174,44 +174,82 @@ describe('ManifestAcquisitionService', () => {
     },
   )
   fixtureTest(
-    'retries the next code after an invalid streamed CDN manifest',
+    'records the successful Steam CDN code providers across a manifest group',
     async () => {
-      const request = MANIFESTS[0]
-      const fixture = await fixtureContents(request)
+      const [base, dlc] = MANIFESTS
+      const fixtures = new Map([
+        ['base', await fixtureContents(base)],
+        ['dlc', await fixtureContents(dlc)],
+      ])
+      const responses = new Map([
+        [
+          `https://20770407.xyz/manifest/${base.depotId}/${base.manifestId}`,
+          '111',
+        ],
+        [`https://manifest.manifestdex.com/${base.manifestId}`, '222'],
+        [`http://gmrc.wudrm.com/manifest/${dlc.manifestId}`, '333'],
+        [
+          `https://cdn.example.test/depot/${base.depotId}/manifest/${base.manifestId}/5/111`,
+          'invalid',
+        ],
+        [
+          `https://cdn.example.test/depot/${base.depotId}/manifest/${base.manifestId}/5/222`,
+          'base',
+        ],
+        [
+          `https://cdn.example.test/depot/${dlc.depotId}/manifest/${dlc.manifestId}/5/333`,
+          'dlc',
+        ],
+      ])
       const calls: string[] = []
       const service = createService(
         await openDatabase(),
         async (input) => {
           const url = String(input)
           calls.push(url)
-          if (url.startsWith('https://20770407.xyz/'))
-            return new Response('111')
-          if (url.startsWith('https://manifest.manifestdex.com/'))
-            return new Response('222')
-          if (url.includes('/5/111')) return new Response('invalid')
-          if (url.includes('/5/222')) return new Response('compressed')
-          throw new Error('No file fallback should be used')
+          const body = responses.get(url)
+          return body ? new Response(body) : new Response(null, { status: 404 })
         },
-        async (data) => (data.toString() === 'invalid' ? data : fixture),
+        async (data) => fixtures.get(data.toString()) ?? data,
       )
-      const coordinator = new BackgroundDownloadCoordinator(root!, () => {})
+      const history = new DownloadHistory(root!)
+      const coordinator = new BackgroundDownloadCoordinator(
+        root!,
+        () => {},
+        (job) => history.recordJob(job),
+      )
       await coordinator.initialize()
       try {
-        const result = await coordinator.enqueue({
-          key: `manifest:${request.depotId}:${request.manifestId}`,
-          kind: 'manifest',
-          title: 'Manifest',
-          run: (context) => service.acquireWithContext(request, context),
-        })
-        expect(result.manifest?.depotId).toBe(request.depotId)
+        const results = await Promise.all(
+          MANIFESTS.map((request) =>
+            coordinator.enqueue({
+              key: `manifest:${request.depotId}:${request.manifestId}`,
+              groupKey: `manifest-app:${base.appId}`,
+              kind: 'manifest',
+              title: 'Manifests',
+              run: (context) => service.acquireWithContext(request, context),
+            }),
+          ),
+        )
+        expect(results.map(({ manifest }) => manifest?.depotId)).toEqual([
+          base.depotId,
+          dlc.depotId,
+        ])
         expect(
           calls
             .filter((url) => url.includes('/5/'))
             .map((url) => url.split('/').at(-1)),
-        ).toEqual(['111', '222'])
+        ).toEqual(['111', '222', '333'])
+        await history.flush()
+        const restored = new DownloadHistory(root!)
+        await restored.initialize()
+        expect(
+          restored.snapshot().map(({ description }) => description),
+        ).toEqual(['2 manifests · Steam CDN · manifestdex · wudrm'])
       } finally {
         await coordinator.shutdown()
         await service.shutdown()
+        await history.flush()
       }
     },
   )
