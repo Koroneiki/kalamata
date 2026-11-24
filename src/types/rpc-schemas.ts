@@ -571,6 +571,7 @@ const rpcRequestSchemas = {
     appId: steamIdSchema,
     depotIds: uniqueSteamIdsSchema,
     approveLowQuotaHubcap: z.boolean().optional(),
+    automatic: z.boolean().optional(),
   }),
   cancelOperation: emptySchema,
   pauseOperation: emptySchema,

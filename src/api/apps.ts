@@ -43,11 +43,11 @@ export function acquireManifest(
 export function acquireDepotKeys(
   appId: number,
   depotIds: number[],
-  approveLowQuotaHubcap?: boolean,
+  options?: { approveLowQuotaHubcap?: boolean; automatic?: boolean },
 ) {
   return request('acquireDepotKeys', {
     appId,
     depotIds,
-    approveLowQuotaHubcap,
+    ...options,
   })
 }

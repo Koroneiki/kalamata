@@ -47,8 +47,11 @@ export class HubcapArchive {
   ) {
     const cacheKey = `${appId}:${apiKey}`
     signal.throwIfAborted()
-    if (this.#recent?.key === cacheKey) return this.#recent.result
+    if (this.#recent?.key === cacheKey)
+      return { ...this.#recent.result, downloaded: false }
     let source = this.#sources.get(cacheKey)
+    // Only the caller that starts the request incurs quota usage.
+    const downloaded = !source
     if (!source) {
       if (!usage) throw new Error('Hubcap ZIP requires a quota preflight')
       const controller = new AbortController()
@@ -82,7 +85,7 @@ export class HubcapArchive {
     }
     source.users++
     try {
-      return await abortable(source.promise, signal)
+      return { ...(await abortable(source.promise, signal)), downloaded }
     } finally {
       source.users--
       if (source.users === 0 && this.#sources.get(cacheKey) === source) {

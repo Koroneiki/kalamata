@@ -26,8 +26,12 @@ const hubcapFailureFeedback = {
 export function useDepotResourceAcquisition() {
   const queryCache = useQueryCache()
 
-  async function acquireKeys(appId: number, depotIds: number[]) {
-    const first = await acquireDepotKeys(appId, depotIds)
+  async function acquireKeys(
+    appId: number,
+    depotIds: number[],
+    automatic = false,
+  ) {
+    const first = await acquireDepotKeys(appId, depotIds, { automatic })
     if (first.hubcap?.status !== 'approval-required') {
       await handleHubcapOutcome(first.hubcap, 'depot-keys')
       return first
@@ -35,7 +39,10 @@ export function useDepotResourceAcquisition() {
 
     if (!(await requestHubcapApproval(first.hubcap.usage))) return first
 
-    const approved = await acquireDepotKeys(appId, first.missingDepotIds, true)
+    const approved = await acquireDepotKeys(appId, first.missingDepotIds, {
+      automatic,
+      approveLowQuotaHubcap: true,
+    })
     const result = acquiredDepotKeysResult(
       depotIds,
       [...first.acquiredDepotIds, ...approved.acquiredDepotIds],
@@ -61,7 +68,7 @@ export function useDepotResourceAcquisition() {
         runCachedAcquisition(
           queryCache,
           resourceAcquisitionQueryKeys.depotKey(appId, depotId),
-          () => (batch ??= acquireKeys(appId, uncachedDepotIds)),
+          () => (batch ??= acquireKeys(appId, uncachedDepotIds, true)),
         ),
       ),
     )

@@ -16,6 +16,7 @@ export interface JobContext {
   ) => void
   setSource: (source: string) => void
   beginPublish: () => void
+  omitCompletion: () => void
 }
 
 type JobResult =
@@ -60,6 +61,7 @@ interface JobTask {
   status: 'queued' | 'active' | 'completed' | 'failed'
   transferredBytes: number
   totalBytes: number | null
+  completionVisibility?: 'omit' | 'keep'
   value?: JobResult
   error?: Error
 }
@@ -102,10 +104,18 @@ export class BackgroundDownloadCoordinator {
   }
 
   enqueue<T extends JobResult>(definition: JobDefinition<T>): Promise<T> {
+    return this.enqueueTask(definition)
+  }
+
+  private enqueueTask<T extends JobResult>(
+    definition: JobDefinition<T>,
+    keepCompletion = false,
+  ): Promise<T> {
     if (!this.#accepting) throw new Error('Background jobs are shutting down')
     const pending = this.#pending.get(definition.key)
     if (pending) return this.taskResult<T>(pending)
     const task = this.createTask(definition)
+    if (keepCompletion) task.completionVisibility = 'keep'
     const grouped = definition.groupKey
       ? this.#groups.get(definition.groupKey)
       : undefined
@@ -151,9 +161,9 @@ export class BackgroundDownloadCoordinator {
   }
 
   private retryFailedTasks(record: JobRecord, failedTasks: JobTask[]): string {
-    // Keep retries owned by Bun even when no RPC caller waits for them.
+    // Keep retries owned by Bun, and keep their history because the user requested them.
     const results = failedTasks.map(({ definition }) =>
-      this.enqueue(definition),
+      this.enqueueTask(definition, true),
     )
     void Promise.all(results).catch(() => {})
     const retry = record.groupKey
@@ -422,6 +432,10 @@ export class BackgroundDownloadCoordinator {
         record.state.phase = 'publishing'
         this.notify()
       },
+      omitCompletion: () => {
+        if (task.completionVisibility !== 'keep')
+          task.completionVisibility = 'omit'
+      },
     }
   }
 
@@ -503,7 +517,12 @@ export class BackgroundDownloadCoordinator {
           .map(({ error }) => error?.message ?? 'Background task failed')
           .join('\n')
       : null
-    this.finished({ ...record.state })
+    if (
+      failed.length ||
+      record.tasks.some((task) => task.completionVisibility !== 'omit')
+    )
+      this.finished({ ...record.state })
+    else this.#jobs.delete(record.state.id)
     this.notify()
     record.complete()
     this.startNext()

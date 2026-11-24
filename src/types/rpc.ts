@@ -226,6 +226,7 @@ export interface AcquireDepotKeysRequest {
   appId: number
   depotIds: number[]
   approveLowQuotaHubcap?: boolean
+  automatic?: boolean
 }
 
 export interface HubcapUsage {

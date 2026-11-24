@@ -662,29 +662,116 @@ describe('DepotKeyAcquisitionService', () => {
     expect(hubcapLuaCalls).toBe(1)
   })
 
-  test('skips Hubcap usage and Lua when no missing depot is available', async () => {
+  test('keeps repeated automatic availability misses out of job history', async () => {
     const db = await openDatabase()
     db.updateSettings({
       ...SETTINGS,
       platforms: [...SETTINGS.platforms],
       hubcapApiKey: 'secret',
     })
+    let checks = 0
     const fetcher = mock(async (input: string | URL | Request) => {
       const url = String(input)
       if (url.endsWith('/100/100.lua'))
         return new Response(null, { status: 404 })
       if (url.endsWith('/depotkeys.json')) return new Response('{}')
-      if (url.endsWith('/api/v1/depot-keys')) return hubcapDepotIds(99)
+      if (url.endsWith('/api/v1/depot-keys')) {
+        checks++
+        return hubcapDepotIds(99)
+      }
       throw new Error('Hubcap usage and Lua must not be requested')
     })
     const service = new DepotKeyAcquisitionService(db, fetcher)
+    const finished = mock(() => {})
+    const jobs = new BackgroundDownloadCoordinator(
+      db.dataRoot,
+      () => {},
+      finished,
+    )
+    const request = { appId: 100, depotIds: [10, 11] }
+    await jobs.initialize()
 
-    await expect(
-      service.acquire({ appId: 100, depotIds: [10, 11] }),
-    ).resolves.toEqual({
-      acquiredDepotIds: [],
-      missingDepotIds: [10, 11],
+    const acquire = (automatic: boolean) =>
+      jobs.enqueue({
+        key: 'depot-keys:100',
+        kind: 'depot-keys',
+        title: 'Depot keys',
+        run: (context) =>
+          service.acquireWithContext({ ...request, automatic }, context),
+      })
+    try {
+      const first = acquire(true)
+      expect(jobs.snapshot().jobs[0]?.status).toBe('active')
+      const missing = { acquiredDepotIds: [], missingDepotIds: [10, 11] }
+      await expect(first).resolves.toEqual(missing)
+      await expect(acquire(true)).resolves.toEqual(missing)
+      expect(checks).toBe(2)
+      expect(finished).not.toHaveBeenCalled()
+      expect(jobs.snapshot().jobs).toEqual([])
+
+      await expect(acquire(false)).resolves.toEqual(missing)
+      expect(finished).toHaveBeenCalledTimes(1)
+      expect(jobs.snapshot().jobs[0]?.status).toBe('completed')
+    } finally {
+      await jobs.shutdown()
+      await service.shutdown()
+    }
+  })
+
+  test('records automatic key saves and new Hubcap downloads, not archive reuse without a save', async () => {
+    const db = await openDatabase()
+    db.updateSettings({
+      ...SETTINGS,
+      platforms: [...SETTINGS.platforms],
+      hubcapApiKey: 'secret',
     })
+    const service = new DepotKeyAcquisitionService(db, async (input) => {
+      const url = String(input)
+      if (url.endsWith('/depotkeys.json'))
+        return Response.json({ 11: JSON_KEY })
+      if (url.endsWith('/api/v1/depot-keys')) return hubcapDepotIds(10)
+      if (url.endsWith('/user/stats'))
+        return Response.json({
+          daily_usage: 1,
+          daily_limit: 100,
+          can_make_requests: true,
+        })
+      if (url.endsWith('/api/v1/manifest/100')) return hubcapZip('')
+      return new Response(null, { status: 404 })
+    })
+    const finished = mock(() => {})
+    const jobs = new BackgroundDownloadCoordinator(
+      db.dataRoot,
+      () => {},
+      finished,
+    )
+    await jobs.initialize()
+
+    const acquire = (depotId: number) =>
+      jobs.enqueue({
+        key: `depot-keys:100:${depotId}`,
+        kind: 'depot-keys',
+        title: 'Depot keys',
+        run: (context) =>
+          service.acquireWithContext(
+            { appId: 100, depotIds: [depotId], automatic: true },
+            context,
+          ),
+      })
+    try {
+      expect((await acquire(10)).missingDepotIds).toEqual([10])
+      expect(finished).toHaveBeenCalledTimes(1)
+      expect((await acquire(10)).missingDepotIds).toEqual([10])
+      expect(finished).toHaveBeenCalledTimes(1)
+
+      expect((await acquire(11)).acquiredDepotIds).toEqual([11])
+      expect(finished).toHaveBeenCalledTimes(2)
+      expect((await acquire(11)).acquiredDepotIds).toEqual([11])
+      expect(finished).toHaveBeenCalledTimes(2)
+    } finally {
+      await jobs.shutdown()
+      await service.shutdown()
+    }
   })
 
   test('parses Hubcap Lua only for missing depots listed as available', async () => {

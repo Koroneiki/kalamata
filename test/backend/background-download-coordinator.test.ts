@@ -31,11 +31,18 @@ test('shares a semantic job, runs queued downloads in order, and retries failure
       key: 'manifest:1:2',
       kind: 'manifest' as const,
       title: 'Manifest',
-      run: async ({ signal, workspace, progress, setSource }: JobContext) => {
+      run: async ({
+        signal,
+        workspace,
+        progress,
+        setSource,
+        omitCompletion,
+      }: JobContext) => {
         runs++
         await writeFile(join(workspace, 'partial'), 'incomplete')
         progress('downloading', 3, 10)
         setSource('Hubcap API')
+        omitCompletion()
         if (runs === 1) {
           await ready
           throw new Error('Network unavailable')

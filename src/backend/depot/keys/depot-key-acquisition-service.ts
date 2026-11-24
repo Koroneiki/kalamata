@@ -29,6 +29,12 @@ interface LuaSource {
   settled: boolean
 }
 
+interface HubcapKeyResult {
+  keys: Map<number, string>
+  outcome?: NonNullable<AcquiredDepotKeys['hubcap']>
+  downloaded?: boolean
+}
+
 export class DepotKeyAcquisitionService {
   readonly #abortController = new AbortController()
   readonly #remote: DepotKeyCache
@@ -71,13 +77,34 @@ export class DepotKeyAcquisitionService {
   }
 
   async acquire(request: AcquireDepotKeysRequest): Promise<AcquiredDepotKeys> {
-    return this.acquireWithContext(request)
+    return (await this.acquireKeys(request)).result
   }
 
   async acquireWithContext(
     request: AcquireDepotKeysRequest,
-    context?: JobContext,
+    context: JobContext,
   ): Promise<AcquiredDepotKeys> {
+    const { result, savedKey, downloaded } = await this.acquireKeys(
+      request,
+      context,
+    )
+    const status = result.hubcap?.status
+    // An automatic lookup can finish without saving a key or spending Hubcap quota.
+    if (
+      request.automatic &&
+      !savedKey &&
+      !downloaded &&
+      status !== 'invalid-key' &&
+      status !== 'stats-unavailable'
+    )
+      context.omitCompletion()
+    return result
+  }
+
+  private async acquireKeys(
+    request: AcquireDepotKeysRequest,
+    context?: JobContext,
+  ) {
     if (!this.#accepting) {
       throw new Error('Depot key acquisition is shutting down')
     }
@@ -98,9 +125,8 @@ export class DepotKeyAcquisitionService {
         return true
       }
     })
-    let hubcap: AcquiredDepotKeys['hubcap']
-    if (pending.length > 0) {
-      const requested = new Set(pending)
+    const requested = new Set(pending)
+    if (requested.size > 0) {
       await this.acquireFromLocal(
         request.appId,
         requested,
@@ -115,35 +141,61 @@ export class DepotKeyAcquisitionService {
         signal,
         context,
       )
-
-      if (requested.size > 0) {
-        context?.setSource('Hubcap API')
-        const hubcapResult = await this.acquireFromHubcap(
+    }
+    const hubcap = requested.size
+      ? await this.acquireVerifiedHubcapKeys(
           request,
-          requested,
-          signal,
-        )
-        signal.throwIfAborted()
-        hubcap = hubcapResult.outcome
-        await this.publishVerifiedKeys(
-          request.appId,
-          hubcapResult.keys,
           requested,
           acquiredDepotIds,
           signal,
+          context,
         )
-        if (hubcap?.status === 'fetched') {
-          hubcap = {
-            ...hubcap,
-            acquiredDepotIds: hubcap.acquiredDepotIds.filter((id) =>
-              acquiredDepotIds.includes(id),
-            ),
-          }
-        }
-      }
-    }
+      : undefined
 
-    return acquiredDepotKeysResult(depotIds, acquiredDepotIds, hubcap)
+    return {
+      result: acquiredDepotKeysResult(
+        depotIds,
+        acquiredDepotIds,
+        hubcap?.outcome,
+      ),
+      savedKey: requested.size < pending.length,
+      downloaded: hubcap?.downloaded,
+    }
+  }
+
+  private async acquireVerifiedHubcapKeys(
+    request: AcquireDepotKeysRequest,
+    requested: Set<number>,
+    acquiredDepotIds: number[],
+    signal: AbortSignal,
+    context?: JobContext,
+  ) {
+    context?.setSource('Hubcap API')
+    const { keys, outcome, downloaded } = await this.acquireFromHubcap(
+      request,
+      requested,
+      signal,
+    )
+    signal.throwIfAborted()
+    await this.publishVerifiedKeys(
+      request.appId,
+      keys,
+      requested,
+      acquiredDepotIds,
+      signal,
+    )
+    return {
+      downloaded,
+      outcome:
+        outcome?.status === 'fetched'
+          ? {
+              ...outcome,
+              acquiredDepotIds: outcome.acquiredDepotIds.filter((id) =>
+                acquiredDepotIds.includes(id),
+              ),
+            }
+          : outcome,
+    }
   }
 
   private async acquireFromLocal(
@@ -254,10 +306,7 @@ export class DepotKeyAcquisitionService {
     request: AcquireDepotKeysRequest,
     requested: Set<number>,
     signal: AbortSignal,
-  ): Promise<{
-    keys: Map<number, string>
-    outcome?: NonNullable<AcquiredDepotKeys['hubcap']>
-  }> {
+  ): Promise<HubcapKeyResult> {
     const apiKey = this.database.getHubcapApiKey()
     if (!apiKey) return { keys: new Map(), outcome: { status: 'missing-key' } }
 
@@ -314,10 +363,7 @@ export class DepotKeyAcquisitionService {
     requested: ReadonlySet<number>,
     signal: AbortSignal,
     usage?: HubcapUsage,
-  ): Promise<{
-    keys: Map<number, string>
-    outcome: NonNullable<AcquiredDepotKeys['hubcap']>
-  }> {
+  ): Promise<HubcapKeyResult> {
     const result = await this.#archive.get(appId, apiKey, usage, signal)
     const lua = extractHubcapLua(result.archive, appId, signal)
     const keys = lua
@@ -325,6 +371,7 @@ export class DepotKeyAcquisitionService {
       : new Map<number, string>()
     return {
       keys,
+      downloaded: result.downloaded,
       outcome: {
         status: 'fetched',
         usage: result.usage,

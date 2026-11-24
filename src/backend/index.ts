@@ -156,8 +156,8 @@ export class SteamService {
     const service = this.getDepotKeyAcquisitionService(database)
     if (!this.backgroundDownloads) return service.acquire(request)
     return this.backgroundDownloads.enqueue({
-      // Result arrays follow the caller's order, so only coalesce identical requests.
-      key: `depot-keys:${request.appId}:${request.depotIds.join(',')}:${!!request.approveLowQuotaHubcap}`,
+      // Preserve the caller's depot order and don't hide a manual attempt behind an automatic check.
+      key: `depot-keys:${request.appId}:${request.depotIds.join(',')}:${!!request.approveLowQuotaHubcap}:${!!request.automatic}`,
       kind: 'depot-keys',
       title: `Depot keys for ${request.appId}`,
       appId: request.appId,
