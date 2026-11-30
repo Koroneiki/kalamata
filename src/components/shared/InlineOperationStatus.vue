@@ -28,7 +28,6 @@ const props = defineProps<{
     | Extract<OperationState, { status: 'failed' }>
     | Extract<OperationState, { status: 'repair-required' }>
   finished?: boolean
-  showOperationProgress?: boolean
 }>()
 
 const operation = useOperationStore()
@@ -44,7 +43,7 @@ const steamPhaseLabels = {
   planning: 'CALCULATING',
   staging: 'RESERVING SPACE',
   downloading: 'DOWNLOADING',
-  verifying: 'VERIFYING',
+  verifying: 'VERIFYING FILES',
   committing: 'INSTALLING',
   reconciling: 'FINALIZING',
 } satisfies Record<OperationPhase, string>
@@ -100,23 +99,25 @@ const uninstallRemoved = computed(
 )
 const progress = computed(() => {
   const state = progressState.value
-  if (!state || isUninstall.value || state.operationBytesTotal === '0')
-    return null
-  return bytePercentage(
+  if (!state || state.operationBytesTotal === '0') return null
+  const percentage = bytePercentage(
     state.operationBytesCompleted,
     state.operationBytesTotal,
   )
+  // Finishing the byte work doesn't mean the operation has finished.
+  if (percentage === 100) return null
+  const completed = formatBytes(state.operationBytesCompleted)
+  const total = formatBytes(state.operationBytesTotal)
+  return { percentage, text: `${completed} of ${total} processed` }
 })
 const downloadProgress = computed(() => {
-  const downloaded = formatBytes(progressState.value?.networkBytes ?? '0')
-  const estimate = progressState.value?.estimatedDownloadBytes
-  if (estimate === null || estimate === undefined)
-    return { text: downloaded, label: `Downloaded ${downloaded}` }
-  const estimated = formatBytes(estimate)
-  return {
-    text: `${downloaded} / ${estimated}`,
-    label: `Downloaded ${downloaded} out of an estimated ${estimated}`,
-  }
+  const state = progressState.value
+  // A recovered operation can report 'downloading' before any transfer.
+  if (state?.phase !== 'downloading' || state.networkBytes === '0') return null
+  const downloaded = formatBytes(state.networkBytes)
+  return state.estimatedDownloadBytes === null
+    ? `${downloaded} downloaded`
+    : `${downloaded} of ~${formatBytes(state.estimatedDownloadBytes)} downloaded`
 })
 const showTransferStats = computed(() => {
   const state = props.state
@@ -249,17 +250,17 @@ defineExpose({
           <DownloadServers :urls="activeServerUrls" />
         </div>
         <span
-          v-if="progress !== null"
+          v-if="progress"
           class="shrink-0 font-mono text-xs font-medium tabular-nums"
-          >{{ Math.round(progress) }}%</span
+          >{{ Math.floor(progress.percentage) }}%</span
         >
       </div>
       <Progress
-        v-if="progressState && progress !== null"
+        v-if="progress"
         class="mt-1 h-1"
-        :model-value="progress"
+        :model-value="progress.percentage"
         aria-label="Operation progress"
-        :aria-valuetext="`${progressState.operationBytesCompleted} of ${progressState.operationBytesTotal} bytes processed`"
+        :aria-valuetext="progress.text"
       />
       <div
         v-else-if="progressState && isUninstall"
@@ -295,30 +296,28 @@ defineExpose({
           Removing files
         </span>
         <div
-          v-else-if="progressState"
+          v-else
           class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
         >
           <span
-            class="text-muted-foreground flex items-center gap-1 whitespace-nowrap tabular-nums"
-            :aria-label="downloadProgress.label"
+            v-if="progress"
+            class="text-muted-foreground flex min-w-0 items-center gap-1 tabular-nums"
           >
-            <Download class="size-3" aria-hidden="true" />
-            <span aria-hidden="true">{{ downloadProgress.text }}</span>
+            <Computer class="size-3 shrink-0" aria-hidden="true" />
+            {{ progress.text }}
+          </span>
+          <span
+            v-if="downloadProgress"
+            class="text-muted-foreground flex min-w-0 items-center gap-1 tabular-nums"
+          >
+            <Download class="size-3 shrink-0" aria-hidden="true" />
+            {{ downloadProgress }}
           </span>
           <DownloadTransferStats
             v-if="showTransferStats"
             :bytes-per-second="operation.bytesPerSecond"
             :remaining-seconds="operation.remainingSeconds"
           />
-          <span
-            v-if="showOperationProgress && progress !== null"
-            class="ml-auto flex min-w-0 items-center justify-end gap-1 whitespace-nowrap tabular-nums"
-          >
-            <Computer class="size-3" aria-hidden="true" />
-            <span class="sr-only">Operation progress:</span>
-            {{ formatBytes(progressState.operationBytesCompleted) }} /
-            {{ formatBytes(progressState.operationBytesTotal) }}
-          </span>
         </div>
         <p
           v-if="state.status === 'resumable'"

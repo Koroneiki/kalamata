@@ -47,7 +47,7 @@ watch(
     </div>
 
     <div class="min-w-0">
-      <InlineOperationStatus :state="displayedState" show-operation-progress />
+      <InlineOperationStatus :state="displayedState" />
     </div>
   </div>
 </template>
