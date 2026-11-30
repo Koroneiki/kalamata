@@ -1,5 +1,40 @@
 # Changelog
 
+## v1.2.0
+
+Release date: 30.11.2026
+
+[compare changes](https://github.com/Koroneiki/kalamata/compare/v1.1.0...v1.2.0)
+
+### 🚀 New
+
+- **build history:** Browse public Steam builds, import SteamDB history directly or from a saved HTML file, and install compatible historical builds.
+- **updates:** Identify the installed and current public builds, and preview depot changes before installing a build update.
+- **settings:** Read the changelog in Settings and see what's new on the first launch after an update.
+
+### ✨ Enhancements
+
+- **downloads:** Show transfer speed, ETA, and active Steam cache sites in Downloads. Keep the latest estimates when an operation is paused.
+- **downloads:** Keep staging and recovery files under Kalamata's app data and support game folders on a different drive.
+- **install:** Remember the base installation directory, suggest Steam's game folder name, and keep the current selection while the preview loads.
+- **depots:** Use status icons to show whether depot keys and manifests are available.
+- **history:** Show which provider supplied a Steam manifest request code.
+
+### 🩹 Fixes
+
+- **downloads:** Keep progress tied to the current operation and distinguish patching and file preparation from transfers.
+- **history:** Exclude routine automatic depot-key misses from the job history.
+- **windows:** Release SQLite file handles when closing the database.
+
+### 🏡 Chore
+
+- **dependencies:** Upgrade Electrobun to 2.0.7 and the development and CI Bun toolchain to 1.4.5, alongside other dependency updates.
+- **release:** Make failures in either Windows test suite fail the release job.
+
+### ❤️ Contributors
+
+- Koroneiki <101889814+Koroneiki@users.noreply.github.com>
+
 ## v1.1.0
 
 Release date: 09.10.2026
