@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -253,6 +254,24 @@ describe('application filesystem transactions', () => {
     })
     expect(await text('game.bin')).toBe('BAD!')
     expect(updated.client.downloadChunk).not.toHaveBeenCalled()
+  })
+
+  test('an update does not hash a whole live file with the wrong size', async () => {
+    directory = await tempDirectory()
+    await writeFile(join(directory, 'game.bin'), 'old')
+    const installed = depot(10, '1', { 'game.bin': 'old' })
+    const updated = depot(10, '2', { 'game.bin': 'larger' })
+    const streams = spyOn(fs, 'createReadStream').mockImplementation(() => {
+      throw Object.assign(new Error('Unexpected full-file read'), {
+        code: 'EIO',
+      })
+    })
+    try {
+      await run(directory, [installed], [updated])
+    } finally {
+      streams.mockRestore()
+    }
+    expect(await text('game.bin')).toBe('larger')
   })
 
   test('preserves UserConfig through update, repair, and removal', async () => {

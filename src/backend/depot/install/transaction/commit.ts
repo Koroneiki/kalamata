@@ -73,20 +73,7 @@ export async function planCommitActions(
 ): Promise<
   Pick<TransactionJournal, 'oldMoves' | 'installs' | 'obsoleteDirectories'>
 > {
-  const changedKeys = new Set(changed.map((entry) => entry.key))
-  const oldPaths = await sourcePathsToMove(
-    outputDirectory,
-    source,
-    target,
-    changedKeys,
-  )
-  await addChangedPathsToMove(outputDirectory, source, changed, oldPaths)
-
-  const roots = removeNestedPaths([...oldPaths])
-  const oldMoves = roots.map((relativePath) => ({
-    path: relativePath,
-    backup: normalizeManifestSeparators(join('backup', relativePath)),
-  }))
+  const oldMoves = await planOldMoves(outputDirectory, source, target, changed)
   const installs = planInstalls(changed, staged, backupRoot)
   const obsoleteDirectories = [...source.values()]
     .flatMap((entry) =>
@@ -96,6 +83,27 @@ export async function planCommitActions(
     )
     .sort((left, right) => pathDepth(right) - pathDepth(left))
   return { oldMoves, installs, obsoleteDirectories }
+}
+
+export async function planOldMoves(
+  outputDirectory: string,
+  source: Map<string, ProjectionEntry>,
+  target: Map<string, ProjectionEntry>,
+  changed: ProjectionEntry[],
+): Promise<TransactionJournal['oldMoves']> {
+  const changedKeys = new Set(changed.map((entry) => entry.key))
+  const oldPaths = await sourcePathsToMove(
+    outputDirectory,
+    source,
+    target,
+    changedKeys,
+  )
+  await addChangedPathsToMove(outputDirectory, source, changed, oldPaths)
+
+  return removeNestedPaths([...oldPaths]).map((relativePath) => ({
+    path: relativePath,
+    backup: normalizeManifestSeparators(join('backup', relativePath)),
+  }))
 }
 
 async function sourcePathsToMove(

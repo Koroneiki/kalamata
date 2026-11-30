@@ -11,7 +11,7 @@ export async function assertTransactionSpace(
   outputDirectory: string,
   stagingBytes: bigint,
   allocatedBytes: bigint,
-  oldMoves: TransactionJournal['oldMoves'],
+  getOldMoves: () => Promise<TransactionJournal['oldMoves']>,
 ): Promise<void> {
   const [state, output] = await Promise.all([
     stat(stateDirectory),
@@ -24,9 +24,10 @@ export async function assertTransactionSpace(
     return
   }
 
+  // Only copies to another volume require extra space for backups.
   let backupBytes = 0n
   let freedBytes = 0n
-  for (const action of oldMoves) {
+  for (const action of await getOldMoves()) {
     const usage = await pathUsage(
       resolveManifestPath(outputDirectory, action.path),
     )

@@ -123,13 +123,17 @@ export function sumProjectionFiles(
 }
 
 export function removeNestedPaths(paths: string[]): string[] {
-  const sorted = [...new Set(paths)].sort(
-    (left, right) => pathDepth(left) - pathDepth(right),
-  )
-  return sorted.filter(
-    (path, index) =>
-      !sorted.slice(0, index).some((parent) => path.startsWith(`${parent}/`)),
-  )
+  const candidates = new Set(paths)
+  return [...candidates]
+    .filter((path) => {
+      let separator = path.lastIndexOf('/')
+      while (separator > 0) {
+        if (candidates.has(path.slice(0, separator))) return false
+        separator = path.lastIndexOf('/', separator - 1)
+      }
+      return true
+    })
+    .sort((left, right) => pathDepth(left) - pathDepth(right))
 }
 
 export function fileSize(file: ManifestFile): number {

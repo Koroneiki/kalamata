@@ -7,6 +7,7 @@ import { acquireOutputLock } from '../output-lock.ts'
 import { resolveManifestPath } from '../filesystem.ts'
 import {
   planCommitActions,
+  planOldMoves,
   rollForward,
   validateObstructions,
 } from './commit.ts'
@@ -355,20 +356,12 @@ async function prepareTransaction(
   const stagingRoot = join(transactionRoot, 'staging')
   const backupRoot = join(transactionRoot, 'backup')
   const journalPath = join(transactionRoot, 'journal.json')
-  const { oldMoves } = await planCommitActions(
-    options.outputDirectory,
-    source,
-    target,
-    changed,
-    [],
-    backupRoot,
-  )
   await assertTransactionSpace(
     installStateDirectory(options.dataRoot, options.outputDirectory),
     options.outputDirectory,
     requiredBytes,
     allocatedBytes,
-    oldMoves,
+    () => planOldMoves(options.outputDirectory, source, target, changed),
   )
   const journal: TransactionJournal = resumed
     ? {
