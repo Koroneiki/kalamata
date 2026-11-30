@@ -28,7 +28,7 @@ import {
   updateColdClientDependencies,
 } from '@/api/cold-client'
 import SettingsCheckboxRow from '@/components/forms/SettingsCheckboxRow.vue'
-import ChangelogDialog from '@/components/shared/ChangelogDialog.vue'
+import ChangelogButton from '@/components/shared/ChangelogButton.vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -658,7 +658,7 @@ async function checkApplicationUpdateAgain() {
     >
       <div class="flex flex-wrap items-center justify-between gap-2 p-4 sm:p-5">
         <h2 class="text-sm font-medium">Application updates</h2>
-        <ChangelogDialog />
+        <ChangelogButton />
       </div>
 
       <div

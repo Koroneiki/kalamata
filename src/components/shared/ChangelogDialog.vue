@@ -1,24 +1,29 @@
 <script setup lang="ts">
-import { FileText } from '@lucide/vue'
 import markdownit from 'markdown-it'
+import { onMounted, ref } from 'vue'
 
 import { openExternalUrl } from '@/api/settings'
-import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog'
 import { appToast } from '@/lib/toast'
+import { claimChangelogVersion } from '@/utils/changelog-version'
 import changelog from '../../../CHANGELOG.md?raw'
+import { version } from '../../../package.json'
 
 // Render the bundled Markdown with raw HTML disabled. The dialog supplies the title.
 const releaseNotes = markdownit({ html: false }).render(
   changelog.replace(/^# Changelog\r?\n/, ''),
 )
+const open = ref(false)
+
+onMounted(() => {
+  open.value = claimChangelogVersion(version)
+})
 
 async function openReleaseLink(event: MouseEvent) {
   if (!(event.target instanceof Element)) return
@@ -35,13 +40,9 @@ async function openReleaseLink(event: MouseEvent) {
 </script>
 
 <template>
-  <Dialog>
-    <DialogTrigger as-child>
-      <Button type="button" variant="outline" size="sm">
-        <FileText aria-hidden="true" />
-        Changelog
-      </Button>
-    </DialogTrigger>
+  <Dialog v-model:open="open">
+    <!-- The Settings route supplies the manual trigger for this same dialog. -->
+    <slot />
 
     <DialogContent class="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-2xl">
       <DialogHeader class="shrink-0 pr-6 text-left">

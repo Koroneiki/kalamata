@@ -6,6 +6,7 @@ import 'vue-sonner/style.css'
 
 import AppHeader from '@/components/shared/AppHeader.vue'
 import AppSidebar from '@/components/shared/AppSidebar.vue'
+import ChangelogDialog from '@/components/shared/ChangelogDialog.vue'
 import HubcapQuotaDialog from '@/components/shared/HubcapQuotaDialog.vue'
 import { Button } from '@/components/ui/button'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
@@ -73,19 +74,20 @@ watch(
         </Button>
       </div>
     </main>
-    <SidebarProvider
-      v-else
-      class="h-svh min-h-0 overflow-hidden"
-      :style="{
-        '--sidebar-width': `min(${sidebarWidth}px, calc(100vw - 3rem))`,
-      }"
-    >
-      <AppSidebar />
-      <SidebarInset class="min-w-0 overflow-y-auto">
-        <AppHeader />
-        <RouterView />
-      </SidebarInset>
-    </SidebarProvider>
+    <ChangelogDialog v-else>
+      <SidebarProvider
+        class="h-svh min-h-0 overflow-hidden"
+        :style="{
+          '--sidebar-width': `min(${sidebarWidth}px, calc(100vw - 3rem))`,
+        }"
+      >
+        <AppSidebar />
+        <SidebarInset class="min-w-0 overflow-y-auto">
+          <AppHeader />
+          <RouterView />
+        </SidebarInset>
+      </SidebarProvider>
+    </ChangelogDialog>
     <Toaster
       class="notification-toaster"
       position="bottom-right"
