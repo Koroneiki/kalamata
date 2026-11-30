@@ -48,17 +48,19 @@ watch(
     </div>
 
     <div class="min-w-0">
-      <InlineOperationStatus :state="displayedState" />
-      <DownloadServers
-        v-if="
-          state.status === 'paused' ||
-          (state.status === 'active' &&
-            state.phase === 'downloading' &&
-            state.activeServerUrls?.length)
-        "
-        :urls="state.activeServerUrls ?? []"
-        class="px-2 text-xs sm:px-1"
-      />
+      <InlineOperationStatus :state="displayedState">
+        <template #transfer-details>
+          <DownloadServers
+            v-if="
+              state.status === 'paused' ||
+              (state.status === 'active' &&
+                state.phase === 'downloading' &&
+                state.activeServerUrls?.length)
+            "
+            :urls="state.activeServerUrls ?? []"
+          />
+        </template>
+      </InlineOperationStatus>
     </div>
   </div>
 </template>

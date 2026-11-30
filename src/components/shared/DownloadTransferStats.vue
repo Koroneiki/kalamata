@@ -3,11 +3,11 @@ import { computed } from 'vue'
 
 const props = defineProps<{
   bytesPerSecond: number | null
-  remainingSeconds: number | null
+  remainingSeconds?: number | null
 }>()
 const eta = computed(() => {
   const seconds = props.remainingSeconds
-  if (seconds === null) return null
+  if (seconds == null) return null
   if (seconds < 60) return `${seconds}s`
   const minutes = Math.floor(seconds / 60)
   if (minutes < 60) return `${minutes}m ${seconds % 60}s`

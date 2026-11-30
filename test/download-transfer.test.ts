@@ -156,20 +156,30 @@ test('a burst fades gradually instead of dropping out of a rolling window', () =
   }
 })
 
-test('pausing clears measurements and resuming excludes the pause', () => {
+test('pausing holds the estimate without sampling and resuming excludes the pause', () => {
   const stats = measurement(download())
   stats.transfer.value = download(2_000_000)
   stats.advance()
-  stats.transfer.value = null
+  stats.transfer.value = { ...download(2_000_000), paused: true }
   expect(stats.bytesPerSecond.value).toBeNull()
-  expect(stats.remainingSeconds.value).toBeNull()
+  expect(stats.remainingSeconds.value).toBe(4)
   stats.advance(60_000)
+  expect(stats.remainingSeconds.value).toBe(4)
   stats.transfer.value = download(2_000_000)
   expect(stats.bytesPerSecond.value).toBeNull()
+  expect(stats.remainingSeconds.value).toBeNull()
   stats.transfer.value = download(4_000_000)
   stats.advance()
   expect(stats.bytesPerSecond.value).toBe(2_000_000)
   expect(stats.remainingSeconds.value).toBe(3)
+})
+
+test('a paused transfer cannot inherit a different download’s estimate', () => {
+  const stats = measurement(download())
+  stats.transfer.value = download(2_000_000)
+  stats.advance()
+  stats.transfer.value = { ...download(2_000_000, 'second'), paused: true }
+  expect(stats.remainingSeconds.value).toBeNull()
 })
 
 test('changing downloads or resetting counters discards the old measurement', () => {

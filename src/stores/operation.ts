@@ -61,12 +61,16 @@ export const useOperationStore = defineStore('operation', () => {
   // The store owns sampling so route changes cannot restart the measurement.
   const { bytesPerSecond, remainingSeconds } = useDownloadTransfer(() => {
     const current = state.value
-    if (current.status !== 'active' || current.phase !== 'downloading')
+    if (
+      (current.status !== 'active' && current.status !== 'paused') ||
+      current.phase !== 'downloading'
+    )
       return null
     return {
       key: current.operationId,
       bytes: current.networkBytes,
       total: current.estimatedDownloadBytes,
+      paused: current.status === 'paused',
     }
   })
 

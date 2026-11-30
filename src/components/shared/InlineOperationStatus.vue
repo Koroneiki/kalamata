@@ -4,18 +4,20 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 
 import InlineOperationCancelDialog from '@/components/shared/InlineOperationCancelDialog.vue'
 import DownloadTransferStats from '@/components/shared/DownloadTransferStats.vue'
+import OperationProgressHeading from '@/components/shared/OperationProgressHeading.vue'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
+import {
+  isProgressOperation,
+  type ProgressOperation,
+} from '@/composables/use-app-operation-display'
 import { useOperationStore } from '@/stores/operation'
 import type {
-  ActiveOperationState,
   CancelOperationResult,
   OperationState,
   OperationPhase,
   PauseOperationResult,
-  PausedOperationState,
   ResumeOperationResult,
-  ResumableOperationState,
 } from '@/types/rpc'
 import { bytePercentage, formatBytes } from '@/utils/bytes'
 
@@ -47,20 +49,10 @@ const steamPhaseLabels = {
   reconciling: 'FINALIZING',
 } satisfies Record<OperationPhase, string>
 
-type ProgressOperation =
-  | ActiveOperationState
-  | PausedOperationState
-  | ResumableOperationState
 type ControlResult =
   | CancelOperationResult
   | PauseOperationResult
   | ResumeOperationResult
-
-function isProgressOperation(
-  state: OperationState,
-): state is ProgressOperation {
-  return ['active', 'paused', 'resumable'].includes(state.status)
-}
 
 const progressState = computed(() =>
   isProgressOperation(props.state) ? props.state : null,
@@ -107,28 +99,33 @@ const progress = computed(() => {
   if (percentage === 100) return null
   const completed = formatBytes(state.operationBytesCompleted)
   const total = formatBytes(state.operationBytesTotal)
-  return { percentage, text: `${completed} of ${total} processed` }
+  return { percentage, text: `${completed} / ${total}` }
 })
 const downloadProgress = computed(() => {
   const state = progressState.value
   // A recovered operation can report 'downloading' before any transfer.
   if (state?.phase !== 'downloading' || state.networkBytes === '0') return null
   const downloaded = formatBytes(state.networkBytes)
-  return state.estimatedDownloadBytes === null
-    ? `${downloaded} downloaded`
-    : `${downloaded} of ~${formatBytes(state.estimatedDownloadBytes)} downloaded`
+  if (state.estimatedDownloadBytes === null)
+    return { text: downloaded, label: `${downloaded} downloaded` }
+  const total = formatBytes(state.estimatedDownloadBytes)
+  return {
+    text: `${downloaded} / ${total}`,
+    label: `${downloaded} downloaded of an estimated ${total}`,
+  }
 })
 const showTransferStats = computed(() => {
-  const state = props.state
-  if (
-    props.finished ||
-    state.status !== 'active' ||
-    state.phase !== 'downloading'
+  const current = operation.state
+  // A lingering panel must not show the next transaction's measurements.
+  return (
+    !props.finished &&
+    isProgressOperation(current) &&
+    current.operationId === progressState.value?.operationId
   )
-    return false
-  // A lingering panel must not show the next app's transfer measurements.
-  return operation.stateForApp(state.appId) === operation.state
 })
+const remainingSeconds = computed(() =>
+  showTransferStats.value ? operation.remainingSeconds : null,
+)
 const canPause = computed(
   () =>
     !props.finished &&
@@ -236,20 +233,17 @@ defineExpose({
       tabindex="-1"
       :aria-label="`${phaseLabel} operation status`"
     >
-      <div class="flex items-baseline justify-between gap-3 leading-4">
-        <h2 class="text-xs font-semibold tracking-wide">{{ phaseLabel }}</h2>
-        <span
-          v-if="progress"
-          class="shrink-0 font-mono text-xs font-medium tabular-nums"
-          >{{ Math.floor(progress.percentage) }}%</span
-        >
-      </div>
+      <OperationProgressHeading
+        :phase="phaseLabel"
+        :percentage="progress?.percentage"
+        :remaining-seconds="remainingSeconds"
+      />
       <Progress
         v-if="progress"
         class="mt-1 h-1"
         :model-value="progress.percentage"
         aria-label="Operation progress"
-        :aria-valuetext="progress.text"
+        :aria-valuetext="`${progress.text} processed`"
       />
       <div
         v-else-if="progressState && isUninstall"
@@ -268,45 +262,46 @@ defineExpose({
       </div>
 
       <div class="mt-1 min-w-0 text-xs">
-        <span
-          v-if="state.status === 'repair-required'"
-          class="text-destructive"
-        >
-          This installation could not be verified. Verify the game files.
-        </span>
-        <p
-          v-else-if="state.status === 'failed'"
-          class="text-destructive"
-          role="alert"
-        >
-          {{ state.error.message }}
-        </p>
-        <span v-else-if="isUninstall" class="text-muted-foreground">
-          Removing files
-        </span>
-        <div
-          v-else
-          class="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
-        >
+        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span
-            v-if="progress"
-            class="text-muted-foreground flex min-w-0 items-center gap-1 tabular-nums"
+            v-if="state.status === 'repair-required'"
+            class="text-destructive"
           >
-            <Computer class="size-3 shrink-0" aria-hidden="true" />
-            {{ progress.text }}
+            This installation could not be verified. Verify the game files.
           </span>
-          <span
-            v-if="downloadProgress"
-            class="text-muted-foreground flex min-w-0 items-center gap-1 tabular-nums"
+          <p
+            v-else-if="state.status === 'failed'"
+            class="text-destructive"
+            role="alert"
           >
-            <Download class="size-3 shrink-0" aria-hidden="true" />
-            {{ downloadProgress }}
+            {{ state.error.message }}
+          </p>
+          <span v-else-if="isUninstall" class="text-muted-foreground">
+            Removing files
           </span>
-          <DownloadTransferStats
-            v-if="showTransferStats"
-            :bytes-per-second="operation.bytesPerSecond"
-            :remaining-seconds="operation.remainingSeconds"
-          />
+          <template v-else>
+            <span
+              v-if="progress"
+              class="text-muted-foreground flex min-w-0 items-center gap-1 tabular-nums"
+            >
+              <Computer class="size-3 shrink-0" aria-hidden="true" />
+              <span class="sr-only">Processed:</span>
+              {{ progress.text }}
+            </span>
+            <span
+              v-if="downloadProgress"
+              class="text-muted-foreground flex min-w-0 items-center gap-1 tabular-nums"
+            >
+              <Download class="size-3 shrink-0" aria-hidden="true" />
+              <span class="sr-only">{{ downloadProgress.label }}</span>
+              <span aria-hidden="true">{{ downloadProgress.text }}</span>
+            </span>
+            <DownloadTransferStats
+              v-if="showTransferStats"
+              :bytes-per-second="operation.bytesPerSecond"
+            />
+          </template>
+          <slot name="transfer-details" />
         </div>
         <p
           v-if="state.status === 'resumable'"
