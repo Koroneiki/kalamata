@@ -15,6 +15,7 @@ import {
   classify,
   filesystemErrorCode,
   type ApplicationDepotRecord,
+  type ProgressState,
   type RecoverApplicationTransactionCallbacks,
   type ResumableApplicationTransaction,
   type TransactionJournal,
@@ -142,19 +143,26 @@ export async function getResumableApplicationTransaction(
     desiredDepotIds: journal.desired.map(({ depotId }) => depotId),
     desired: journal.desired,
     paused: journal.paused,
-    installedBytesCompleted: progress.completed.toString(),
-    installedBytesTotal: journal.logicalInstalledTotal,
-    reusedLocalBytes: progress.reused.toString(),
-    networkBytes: progress.network.toString(),
+    operationBytesCompleted: progress.operationBytesCompleted.toString(),
+    operationBytesTotal: progress.operationBytesTotal.toString(),
+    reusedLocalBytes: progress.reusedLocal.toString(),
+    networkBytes: progress.actualNetwork.toString(),
     estimatedDownloadBytes: journal.estimatedDownloadBytes ?? null,
   }
 }
 
-function reconstructProgress(journal: TransactionJournal) {
-  let completed = BigInt(journal.retainedBytes)
-  let reused = BigInt(journal.retainedBytes)
+export function reconstructProgress(
+  journal: TransactionJournal,
+): ProgressState {
+  const repair = journal.kind === 'repair'
+  const logicalInstalledTotal = BigInt(journal.logicalInstalledTotal)
+  const retained = BigInt(journal.retainedBytes)
+  let completed = repair ? retained : 0n
+  let stagedTotal = 0n
+  let reused = retained
   let network = 0n
   for (const file of journal.stagedFiles) {
+    stagedTotal += BigInt(file.size)
     for (const chunk of file.chunks) {
       const record = journal.completedChunks[chunk.key]
       if (!record) continue
@@ -164,7 +172,17 @@ function reconstructProgress(journal: TransactionJournal) {
   }
   for (const record of Object.values(journal.completedChunks))
     network += BigInt(record.networkBytes)
-  return { completed, reused, network }
+  return {
+    operationBytesCompleted: completed,
+    operationBytesTotal: repair ? logicalInstalledTotal : stagedTotal,
+    logicalInstalledTotal,
+    reusedLocal: reused,
+    actualNetwork: network,
+    estimatedDownload:
+      journal.estimatedDownloadBytes === undefined
+        ? null
+        : BigInt(journal.estimatedDownloadBytes),
+  }
 }
 
 export async function hasCommitReadyApplicationTransaction(

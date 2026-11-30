@@ -28,7 +28,7 @@ const props = defineProps<{
     | Extract<OperationState, { status: 'failed' }>
     | Extract<OperationState, { status: 'repair-required' }>
   finished?: boolean
-  showInstalledProgress?: boolean
+  showOperationProgress?: boolean
 }>()
 
 const operation = useOperationStore()
@@ -98,14 +98,15 @@ const uninstallRemoved = computed(
   () =>
     uninstallCompleted.value || progressState.value?.phase === 'reconciling',
 )
-const progress = computed(() =>
-  progressState.value
-    ? bytePercentage(
-        progressState.value.installedBytesCompleted,
-        progressState.value.installedBytesTotal,
-      )
-    : 0,
-)
+const progress = computed(() => {
+  const state = progressState.value
+  if (!state || isUninstall.value || state.operationBytesTotal === '0')
+    return null
+  return bytePercentage(
+    state.operationBytesCompleted,
+    state.operationBytesTotal,
+  )
+})
 const downloadProgress = computed(() => {
   const downloaded = formatBytes(progressState.value?.networkBytes ?? '0')
   const estimate = progressState.value?.estimatedDownloadBytes
@@ -248,17 +249,17 @@ defineExpose({
           <DownloadServers :urls="activeServerUrls" />
         </div>
         <span
-          v-if="progressState && !isUninstall"
+          v-if="progress !== null"
           class="shrink-0 font-mono text-xs font-medium tabular-nums"
           >{{ Math.round(progress) }}%</span
         >
       </div>
       <Progress
-        v-if="progressState && !isUninstall"
+        v-if="progressState && progress !== null"
         class="mt-1 h-1"
         :model-value="progress"
-        aria-label="Logical installed progress"
-        :aria-valuetext="`${progressState.installedBytesCompleted} of ${progressState.installedBytesTotal} bytes installed`"
+        aria-label="Operation progress"
+        :aria-valuetext="`${progressState.operationBytesCompleted} of ${progressState.operationBytesTotal} bytes processed`"
       />
       <div
         v-else-if="progressState && isUninstall"
@@ -310,13 +311,13 @@ defineExpose({
             :remaining-seconds="operation.remainingSeconds"
           />
           <span
-            v-if="showInstalledProgress"
+            v-if="showOperationProgress && progress !== null"
             class="ml-auto flex min-w-0 items-center justify-end gap-1 whitespace-nowrap tabular-nums"
           >
             <Computer class="size-3" aria-hidden="true" />
-            <span class="sr-only">Logical installed progress:</span>
-            {{ formatBytes(progressState.installedBytesCompleted) }} /
-            {{ formatBytes(progressState.installedBytesTotal) }}
+            <span class="sr-only">Operation progress:</span>
+            {{ formatBytes(progressState.operationBytesCompleted) }} /
+            {{ formatBytes(progressState.operationBytesTotal) }}
           </span>
         </div>
         <p

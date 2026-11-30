@@ -65,8 +65,8 @@ test('application transaction progress maps exact decimal counters', async () =>
         options.onEvent?.({ type: 'phase', phase: 'downloading' })
         options.onEvent?.({
           type: 'progress',
-          logicalInstalledCompleted: '9007199254740993',
-          logicalInstalledTotal: '18014398509481987',
+          operationBytesCompleted: '9007199254740993',
+          operationBytesTotal: '18014398509481987',
           reusedLocal: '9223372036854775808',
           actualNetwork: '18446744073709551617',
           estimatedDownloadBytes: '36893488147419103234',
@@ -89,8 +89,8 @@ test('application transaction progress maps exact decimal counters', async () =>
   expect(queue.getOperationState()).toMatchObject({
     status: 'active',
     phase: 'downloading',
-    installedBytesCompleted: '9007199254740993',
-    installedBytesTotal: '18014398509481987',
+    operationBytesCompleted: '9007199254740993',
+    operationBytesTotal: '18014398509481987',
     reusedLocalBytes: '9223372036854775808',
     networkBytes: '18446744073709551617',
     estimatedDownloadBytes: '36893488147419103234',

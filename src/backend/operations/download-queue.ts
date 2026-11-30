@@ -534,7 +534,9 @@ export class DownloadQueueCoordinator {
         this.database.dataRoot,
       ).catch(() => null)
       if (!resumable) continue
+      const operationId = randomUUID()
       const request: ApplicationPlanRequest = {
+        operationId,
         kind: resumable.kind,
         appId: resumable.appId,
         installPath: resumable.installPath,
@@ -546,13 +548,14 @@ export class DownloadQueueCoordinator {
       this.#currentRequest = request
       this.#state = {
         status: 'paused',
+        operationId,
         kind: resumable.kind,
         phase: 'downloading',
         appId: resumable.appId,
         installPath: resumable.installPath,
         desiredDepotIds: resumable.desiredDepotIds,
-        installedBytesCompleted: resumable.installedBytesCompleted,
-        installedBytesTotal: resumable.installedBytesTotal,
+        operationBytesCompleted: resumable.operationBytesCompleted,
+        operationBytesTotal: resumable.operationBytesTotal,
         reusedLocalBytes: resumable.reusedLocalBytes,
         networkBytes: resumable.networkBytes,
         estimatedDownloadBytes: resumable.estimatedDownloadBytes,
@@ -593,13 +596,14 @@ export class DownloadQueueCoordinator {
     request.operationId ??= randomUUID()
     const active: ActiveOperationState = {
       status: 'active',
+      operationId: request.operationId,
       kind: request.kind,
       phase: 'planning',
       appId: request.appId,
       installPath: request.installPath,
       desiredDepotIds,
-      installedBytesCompleted: '0',
-      installedBytesTotal: '0',
+      operationBytesCompleted: '0',
+      operationBytesTotal: '0',
       reusedLocalBytes: '0',
       networkBytes: '0',
       estimatedDownloadBytes: null,
@@ -1110,8 +1114,8 @@ export class DownloadQueueCoordinator {
     if (this.#state.status !== 'active') return
     this.#state = {
       ...this.#state,
-      installedBytesCompleted: event.logicalInstalledCompleted,
-      installedBytesTotal: event.logicalInstalledTotal,
+      operationBytesCompleted: event.operationBytesCompleted,
+      operationBytesTotal: event.operationBytesTotal,
       reusedLocalBytes: event.reusedLocal,
       networkBytes: event.actualNetwork,
       estimatedDownloadBytes: event.estimatedDownloadBytes,

@@ -64,7 +64,7 @@ export const useOperationStore = defineStore('operation', () => {
     if (current.status !== 'active' || current.phase !== 'downloading')
       return null
     return {
-      key: `${current.appId}:${current.installPath}:${current.kind}`,
+      key: current.operationId,
       bytes: current.networkBytes,
       total: current.estimatedDownloadBytes,
     }

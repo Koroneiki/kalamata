@@ -25,11 +25,8 @@ watch(
   () => props.state,
   (state) => {
     const displayed = displayedState.value
-    // Resume briefly reports zeroed counters while the backend replans.
     displayedState.value =
-      isProgressOperation(state) &&
-      isProgressOperation(displayed) &&
-      state.appId === displayed.appId
+      isProgressOperation(state) && isProgressOperation(displayed)
         ? mergeOperationProgress(state, displayed)
         : state
   },
@@ -50,7 +47,7 @@ watch(
     </div>
 
     <div class="min-w-0">
-      <InlineOperationStatus :state="displayedState" show-installed-progress />
+      <InlineOperationStatus :state="displayedState" show-operation-progress />
     </div>
   </div>
 </template>

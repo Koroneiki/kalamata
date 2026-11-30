@@ -110,8 +110,8 @@ test('reports transaction identity and partial counters on execution failure', a
         options.onEvent?.({ type: 'phase', phase: 'downloading' })
         options.onEvent?.({
           type: 'progress',
-          logicalInstalledCompleted: '30',
-          logicalInstalledTotal: '100',
+          operationBytesCompleted: '30',
+          operationBytesTotal: '100',
           reusedLocal: '20',
           actualNetwork: '10',
           estimatedDownloadBytes: '80',

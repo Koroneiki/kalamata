@@ -98,13 +98,16 @@ A preview does not occupy the operation queue, reserve an install path, inspect 
 
 ## Progress counters
 
-| Counter                 | Meaning                                                          |
-| ----------------------- | ---------------------------------------------------------------- |
-| Logical installed total | Effective target files after depot precedence.                   |
-| Logical completed       | Trusted retained files plus completed staged chunks.             |
-| Reused local            | Trusted retained bytes plus locally validated copied chunks.     |
-| Network payload         | Successful encrypted response payload accepted for installation. |
-| Estimated download      | Unique compressed chunks needed after verified local reuse.      |
+| Counter                 | Meaning                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------- |
+| Logical installed total | Effective target files after depot precedence.                                  |
+| Operation total         | Bytes to stage for this operation; Repair also counts retained files it checks. |
+| Operation completed     | Completed staged chunks, plus retained files checked during Repair.             |
+| Reused local            | Trusted retained bytes plus locally validated copied chunks.                    |
+| Network payload         | Successful encrypted response payload accepted for installation.                |
+| Estimated download      | Unique compressed chunks needed after verified local reuse.                     |
+
+Operations without byte work show their phase instead of a percentage. Resuming uses the completed chunks recorded for that operation.
 
 Payload estimates and counters exclude headers, failed responses, retries, and transport overhead. The accepted network payload can exceed the estimate. Kalamata does not estimate ETA or speed.
 

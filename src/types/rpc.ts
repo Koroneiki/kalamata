@@ -296,13 +296,14 @@ export type OperationErrorKind =
 
 export interface ActiveOperationState {
   status: 'active'
+  operationId: string
   kind: OperationKind
   phase: OperationPhase
   appId: number
   installPath: string
   desiredDepotIds: number[]
-  installedBytesCompleted: string
-  installedBytesTotal: string
+  operationBytesCompleted: string
+  operationBytesTotal: string
   reusedLocalBytes: string
   networkBytes: string
   estimatedDownloadBytes: string | null

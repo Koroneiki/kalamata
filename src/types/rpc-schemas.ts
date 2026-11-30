@@ -230,13 +230,14 @@ const operationErrorKindSchema = z.enum([
   'persistence',
 ])
 const activeOperationFields = {
+  operationId: z.string(),
   kind: operationKindSchema,
   phase: operationPhaseSchema,
   appId: steamIdSchema,
   installPath: z.string(),
   desiredDepotIds: z.array(steamIdSchema),
-  installedBytesCompleted: manifestIdSchema,
-  installedBytesTotal: manifestIdSchema,
+  operationBytesCompleted: manifestIdSchema,
+  operationBytesTotal: manifestIdSchema,
   reusedLocalBytes: manifestIdSchema,
   networkBytes: manifestIdSchema,
   estimatedDownloadBytes: manifestIdSchema.nullable(),

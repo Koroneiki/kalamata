@@ -14,6 +14,7 @@ import { installStateDirectory } from '../../../../../src/backend/depot/install/
 import {
   ApplicationTransactionError,
   type ApplicationTransactionCrashBoundary,
+  type ApplicationTransactionProgress,
   type DesiredApplicationDepot,
   type RunApplicationTransactionOptions,
 } from '../../../../../src/backend/depot/install/transaction/types.ts'
@@ -111,17 +112,33 @@ describe('application filesystem transactions', () => {
     directory = await tempDirectory()
     await writeFile(join(directory, 'update.bin'), 'old')
     await writeFile(join(directory, 'remove.bin'), 'gone')
+    const base = depot(40, '1', { 'base.bin': 'x'.repeat(90) })
+    await writeFile(join(directory, 'base.bin'), 'x'.repeat(90))
     const outdated = depot(10, '1', { 'update.bin': 'old' })
     const removed = depot(20, '1', { 'remove.bin': 'gone' })
     const updated = depot(10, '2', { 'update.bin': 'new' })
     const installed = depot(30, '1', { 'install.bin': 'added' })
 
+    const progress: ApplicationTransactionProgress[] = []
     const result = await run(
       directory,
-      [outdated, removed],
-      [updated, installed],
+      [base, outdated, removed],
+      [base, updated, installed],
+      {
+        onEvent: (event) => {
+          if (event.type === 'progress') progress.push(event)
+        },
+      },
     )
 
+    expect(progress[0]).toMatchObject({
+      operationBytesCompleted: '0',
+      operationBytesTotal: '8',
+    })
+    expect(progress.at(-1)).toMatchObject({
+      operationBytesCompleted: '8',
+      operationBytesTotal: '8',
+    })
     expect(await text('update.bin')).toBe('new')
     expect(await text('install.bin')).toBe('added')
     expect(await exists('remove.bin')).toBe(false)
@@ -177,10 +194,23 @@ describe('application filesystem transactions', () => {
     const calls = (client.downloadChunk as ReturnType<typeof mock>).mock.calls
       .length
 
+    const progress: ApplicationTransactionProgress[] = []
     const result = await run(directory, [desired], [desired], {
       kind: 'repair',
+      onEvent: (event) => {
+        if (event.type === 'progress') progress.push(event)
+      },
     })
     expect(result.transactionId).toBeNull()
+    expect(progress[0]).toMatchObject({
+      operationBytesCompleted: '0',
+      operationBytesTotal: '11',
+    })
+    expect(progress.at(-1)).toMatchObject({
+      operationBytesCompleted: '11',
+      operationBytesTotal: '11',
+      actualNetwork: '0',
+    })
     expect(result).toMatchObject({
       filesAdded: 0,
       filesModified: 0,
@@ -209,9 +239,18 @@ describe('application filesystem transactions', () => {
     const installed = depot(10, '1', { 'game.bin': 'good' })
     const updated = depot(10, '2', { 'game.bin': 'good' })
 
-    const result = await run(directory, [installed], [updated])
+    const progress: ApplicationTransactionProgress[] = []
+    const result = await run(directory, [installed], [updated], {
+      onEvent: (event) => {
+        if (event.type === 'progress') progress.push(event)
+      },
+    })
 
     expect(result.transactionId).toBeNull()
+    expect(progress.at(-1)).toMatchObject({
+      operationBytesCompleted: '0',
+      operationBytesTotal: '0',
+    })
     expect(await text('game.bin')).toBe('BAD!')
     expect(updated.client.downloadChunk).not.toHaveBeenCalled()
   })
@@ -262,10 +301,19 @@ describe('application filesystem transactions', () => {
     const desired = depot(10, '1', { 'game.bin': 'good' })
     await writeStagingJournal(desired, 'good')
 
-    await run(directory, [], [desired])
+    const progress: ApplicationTransactionProgress[] = []
+    await run(directory, [], [desired], {
+      onEvent: (event) => {
+        if (event.type === 'progress') progress.push(event)
+      },
+    })
 
     expect(await text('game.bin')).toBe('good')
     expect(desired.client.downloadChunk).not.toHaveBeenCalled()
+    expect(progress[0]).toMatchObject({
+      operationBytesCompleted: '4',
+      operationBytesTotal: '4',
+    })
   })
 
   test('resume trusts the journal staging selection instead of rechecking the installed file', async () => {
@@ -414,10 +462,7 @@ describe('application filesystem transactions', () => {
         networkBytes: 2,
       }),
     )
-    const progress: Array<{
-      actualNetwork: string
-      logicalInstalledCompleted: string
-    }> = []
+    const progress: ApplicationTransactionProgress[] = []
     const transactionIds: string[] = []
 
     const result = await run(directory, [], [desired], {
@@ -435,7 +480,8 @@ describe('application filesystem transactions', () => {
     expect(desired.client.downloadChunk).toHaveBeenCalledTimes(1)
     expect(progress.at(-1)).toMatchObject({
       actualNetwork: '2',
-      logicalInstalledCompleted: '8',
+      operationBytesCompleted: '8',
+      operationBytesTotal: '8',
       estimatedDownloadBytes: '4',
     })
   })
@@ -449,8 +495,20 @@ describe('application filesystem transactions', () => {
       'added.bin': 'new',
     })
 
-    const result = await run(directory, [installed], [desired])
+    const progress: ApplicationTransactionProgress[] = []
+    const result = await run(directory, [installed], [desired], {
+      onEvent: (event) => {
+        if (event.type === 'progress') progress.push(event)
+      },
+    })
 
+    expect(progress).toContainEqual(
+      expect.objectContaining({
+        operationBytesCompleted: '6',
+        operationBytesTotal: '9',
+        actualNetwork: '0',
+      }),
+    )
     expect(result.estimatedDownloadBytes).toBe('3')
     expect(result.networkBytes).toBe('3')
     expect(desired.client.downloadChunk).toHaveBeenCalledTimes(1)
@@ -773,11 +831,12 @@ describe('application filesystem transactions', () => {
     ).toMatchObject({ appId: 100, paused: true })
   })
 
-  test('reconstructs retained, local, and network progress from completed chunks', async () => {
+  test('reconstructs partial operation progress without counting retained bytes', async () => {
     directory = await tempDirectory()
     const desired = depot(10, '1', {
       'local.bin': 'local',
       'network.bin': 'net',
+      'missing.bin': 'later',
     })
     await writeStagingJournal(desired, 'local')
     const journalPath = statePath('transactions/resume-test/journal.json')
@@ -800,14 +859,14 @@ describe('application filesystem transactions', () => {
       [network.key]: { source: 'network', networkBytes: '2' },
     }
     journal.retainedBytes = '7'
-    journal.logicalInstalledTotal = '15'
+    journal.logicalInstalledTotal = '20'
     await writeFile(journalPath, JSON.stringify(journal))
 
     expect(
       await getResumableApplicationTransaction(directory, 100, directory),
     ).toMatchObject({
-      installedBytesCompleted: '15',
-      installedBytesTotal: '15',
+      operationBytesCompleted: '8',
+      operationBytesTotal: '13',
       reusedLocalBytes: '12',
       networkBytes: '2',
     })

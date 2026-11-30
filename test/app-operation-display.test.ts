@@ -21,76 +21,56 @@ import type {
 } from '../src/types/rpc.ts'
 
 function operation(
-  counters: Partial<
-    Pick<
-      ActiveOperationState,
-      | 'installedBytesCompleted'
-      | 'installedBytesTotal'
-      | 'reusedLocalBytes'
-      | 'networkBytes'
-      | 'estimatedDownloadBytes'
-    >
-  >,
+  overrides: Partial<ActiveOperationState>,
 ): ActiveOperationState {
   return {
     status: 'active',
+    operationId: 'operation',
     kind: 'download',
     phase: 'downloading',
     appId: 440,
     installPath: '/games/440',
     desiredDepotIds: [441],
-    installedBytesCompleted: '0',
-    installedBytesTotal: '0',
+    operationBytesCompleted: '0',
+    operationBytesTotal: '0',
     reusedLocalBytes: '0',
     networkBytes: '0',
     estimatedDownloadBytes: null,
-    ...counters,
+    ...overrides,
   }
 }
 
-test('operation progress remains monotonic across replanning', () => {
+test('a new operation for the same app starts with its own counters', () => {
   const displayed = operation({
-    installedBytesCompleted: '100',
-    installedBytesTotal: '500',
+    operationBytesCompleted: '100',
+    operationBytesTotal: '500',
     reusedLocalBytes: '75',
     networkBytes: '80',
   })
-  const replanned = operation({
-    installedBytesCompleted: '0',
-    installedBytesTotal: '600',
-    reusedLocalBytes: '20',
-    networkBytes: '90',
+  const next = operation({
+    operationId: 'next-operation',
+    phase: 'planning',
   })
 
-  expect(mergeOperationProgress(replanned, displayed)).toMatchObject({
-    installedBytesCompleted: '100',
-    installedBytesTotal: '600',
-    reusedLocalBytes: '75',
-    networkBytes: '90',
-  })
+  expect(mergeOperationProgress(next, displayed)).toEqual(next)
 })
 
 test('resuming preserves displayed counters while accepting the active state', () => {
   const paused = {
     ...operation({
-      installedBytesCompleted: '100',
-      installedBytesTotal: '500',
+      operationBytesCompleted: '100',
+      operationBytesTotal: '500',
       reusedLocalBytes: '75',
       networkBytes: '80',
     }),
     status: 'paused' as const,
   }
-  const resumed = operation({
-    installedBytesCompleted: '0',
-    installedBytesTotal: '0',
-    reusedLocalBytes: '0',
-    networkBytes: '0',
-  })
+  const resumed = operation({ phase: 'planning' })
 
   expect(mergeOperationProgress(resumed, paused)).toMatchObject({
     status: 'active',
-    installedBytesCompleted: '100',
-    installedBytesTotal: '500',
+    operationBytesCompleted: '100',
+    operationBytesTotal: '500',
     reusedLocalBytes: '75',
     networkBytes: '80',
   })
@@ -111,10 +91,8 @@ test('download estimates can decrease after local reuse is verified', () => {
     estimatedDownloadBytes: '300',
   })
   expect(
-    mergeOperationProgress(
-      operation({ estimatedDownloadBytes: null }),
-      displayed,
-    ).estimatedDownloadBytes,
+    mergeOperationProgress(operation({ phase: 'planning' }), displayed)
+      .estimatedDownloadBytes,
   ).toBe('500')
 })
 

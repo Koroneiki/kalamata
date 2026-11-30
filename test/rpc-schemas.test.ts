@@ -324,13 +324,14 @@ test('rejects unknown fields and malformed operation states', () => {
 test('validates estimated download progress as a nullable decimal string', () => {
   const active = {
     status: 'active' as const,
+    operationId: 'operation',
     kind: 'download' as const,
     phase: 'downloading' as const,
     appId: 10,
     installPath: '/games/10',
     desiredDepotIds: [20],
-    installedBytesCompleted: '5',
-    installedBytesTotal: '10',
+    operationBytesCompleted: '5',
+    operationBytesTotal: '10',
     reusedLocalBytes: '0',
     networkBytes: '3',
     estimatedDownloadBytes: '7',

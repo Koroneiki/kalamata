@@ -47,32 +47,24 @@ function isVisibleError(
   return state.status === 'repair-required' || state.status === 'failed'
 }
 
-function latestCounter(current: string, displayed: string) {
-  return BigInt(current) >= BigInt(displayed) ? current : displayed
-}
-
 export function mergeOperationProgress(
   state: ProgressOperation,
   displayed: ProgressOperation,
 ): ProgressOperation {
+  // Resume briefly reports empty counters until the backend reads the journal.
+  if (
+    state.operationId !== displayed.operationId ||
+    state.phase !== 'planning' ||
+    state.estimatedDownloadBytes !== null
+  )
+    return state
   return {
     ...state,
-    installedBytesCompleted: latestCounter(
-      state.installedBytesCompleted,
-      displayed.installedBytesCompleted,
-    ),
-    installedBytesTotal: latestCounter(
-      state.installedBytesTotal,
-      displayed.installedBytesTotal,
-    ),
-    reusedLocalBytes: latestCounter(
-      state.reusedLocalBytes,
-      displayed.reusedLocalBytes,
-    ),
-    networkBytes: latestCounter(state.networkBytes, displayed.networkBytes),
-    // The estimate can decrease as staging verifies reusable local chunks.
-    estimatedDownloadBytes:
-      state.estimatedDownloadBytes ?? displayed.estimatedDownloadBytes,
+    operationBytesCompleted: displayed.operationBytesCompleted,
+    operationBytesTotal: displayed.operationBytesTotal,
+    reusedLocalBytes: displayed.reusedLocalBytes,
+    networkBytes: displayed.networkBytes,
+    estimatedDownloadBytes: displayed.estimatedDownloadBytes,
   }
 }
 
@@ -106,8 +98,9 @@ function startsVisibilityPeriod(
   finished: boolean,
 ) {
   if (finished || !previous) return true
-  if (previous.appId !== state.appId) return true
-  return isVisibleError(previous)
+  return (
+    !isProgressOperation(previous) || previous.operationId !== state.operationId
+  )
 }
 
 function canPreserveProgress(
@@ -152,7 +145,6 @@ export function useAppOperationDisplay(options: {
     const previous = operationForApp.value
     if (startsVisibilityPeriod(previous, state, operationFinished.value))
       operationVisibleSince = Date.now()
-    // Resume replans from zero; visible progress must remain monotonic.
     operationForApp.value = canPreserveProgress(
       previous,
       state,

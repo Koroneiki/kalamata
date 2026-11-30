@@ -101,7 +101,7 @@ test('pauses and resumes staged bytes in appdata without creating game-side stat
   expect(await fs.readdir(game)).toEqual([])
   expect(
     await getResumableApplicationTransaction(game, 100, dataRoot),
-  ).toMatchObject({ paused: true, installedBytesCompleted: '3' })
+  ).toMatchObject({ paused: true, operationBytesCompleted: '3' })
   const [id] = await fs.readdir(join(state, 'transactions'))
   expect(
     await fs.readFile(

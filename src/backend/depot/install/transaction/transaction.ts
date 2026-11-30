@@ -24,14 +24,13 @@ import {
   filesystemChangesNeeded,
   isDirectory,
   isUserConfig,
-  sameManifestOwner,
   stagedFileLayout,
   sumProjectionFiles,
   uniqueCompressedChunkSizes,
   validateDesiredDepots,
 } from './projection.ts'
 import { projectionEntryNeedsStaging } from './local-state.ts'
-import { recoverUnlocked } from './recovery.ts'
+import { reconstructProgress, recoverUnlocked } from './recovery.ts'
 import { prepareStagedFiles } from './staging.ts'
 import { assertTransactionSpace } from './space.ts'
 import {
@@ -119,29 +118,22 @@ async function runUnlocked(
       ? (journal) => retainedRepairFilesMatch(options, source, target, journal)
       : undefined,
   )
-  const retainedBytes = resumed ? BigInt(resumed.retainedBytes) : 0n
-  const progress: ProgressState = {
-    logicalInstalledCompleted: retainedBytes,
-    logicalInstalledTotal: sumProjectionFiles(target),
-    reusedLocal: retainedBytes,
-    actualNetwork: 0n,
-    estimatedDownload: null,
-  }
-  emitProgress(options, progress)
-  if (options.kind === 'repair')
+  const repair = options.kind === 'repair'
+  const progress = resumed
+    ? reconstructProgress(resumed)
+    : initialProgress(sumProjectionFiles(target), repair)
+  if (repair) {
+    emitProgress(options, progress)
     options.onEvent?.({ type: 'phase', phase: 'verifying' })
+  }
 
-  const changed = await findChangedEntries(
+  const { changed, changedFiles, requiredBytes } = await planStaging(
     options,
     source,
     target,
     progress,
     resumed,
   )
-  const changedFiles = changed.filter((entry) => !isDirectory(entry.file))
-  progress.estimatedDownload = [
-    ...uniqueCompressedChunkSizes(changedFiles).values(),
-  ].reduce((total, size) => total + BigInt(size), 0n)
   emitProgress(options, progress)
   if (changed.length === 0 && !filesystemChangesNeeded(source, target)) {
     options.onEvent?.({ type: 'phase', phase: 'reconciling' })
@@ -165,7 +157,7 @@ async function runUnlocked(
     target,
     changed,
     changedFiles,
-    progress,
+    { progress, requiredBytes },
     resumed,
   )
   options.onEvent?.({ type: 'transaction', transactionId: transaction.id })
@@ -178,6 +170,52 @@ async function runUnlocked(
     progress,
     transaction,
   )
+}
+
+function initialProgress(
+  logicalInstalledTotal: bigint,
+  repair: boolean,
+): ProgressState {
+  return {
+    operationBytesCompleted: 0n,
+    operationBytesTotal: repair ? logicalInstalledTotal : 0n,
+    logicalInstalledTotal,
+    reusedLocal: 0n,
+    actualNetwork: 0n,
+    estimatedDownload: null,
+  }
+}
+
+async function planStaging(
+  options: RunApplicationTransactionOptions,
+  source: Map<string, ProjectionEntry>,
+  target: Map<string, ProjectionEntry>,
+  progress: ProgressState,
+  resumed?: TransactionJournal,
+) {
+  const changed = await findChangedEntries(
+    options,
+    source,
+    target,
+    progress,
+    resumed,
+  )
+  const changedFiles = changed.filter((entry) => !isDirectory(entry.file))
+  const requiredBytes = changedFiles.reduce(
+    (sum, entry) => sum + BigInt(entry.file.size),
+    0n,
+  )
+  if (options.kind !== 'repair') progress.operationBytesTotal = requiredBytes
+  if (progress.estimatedDownload === null) {
+    let bytes = 0n
+    for (const [key, size] of uniqueCompressedChunkSizes(changedFiles)) {
+      // Older journals can lack an estimate, but still record local reuse.
+      if (resumed?.completedChunks[key]?.source !== 'local')
+        bytes += BigInt(size)
+    }
+    progress.estimatedDownload = bytes
+  }
+  return { changed, changedFiles, requiredBytes }
 }
 
 async function retainedRepairFilesMatch(
@@ -235,11 +273,14 @@ async function findChangedEntries(
       changed.push(entry)
       continue
     }
-    if (!isDirectory(entry.file) || sameManifestOwner(previous, entry)) {
+    if (!isDirectory(entry.file)) {
       const size = BigInt(entry.file.size)
-      progress.logicalInstalledCompleted += size
       progress.reusedLocal += size
-      emitProgress(options, progress)
+      // Only repair needs to verify retained files as part of the operation.
+      if (options.kind === 'repair') {
+        progress.operationBytesCompleted += size
+        emitProgress(options, progress)
+      }
     }
   }
   return changed
@@ -288,30 +329,16 @@ async function prepareTransaction(
   target: Map<string, ProjectionEntry>,
   changed: ProjectionEntry[],
   changedFiles: ProjectionEntry[],
-  progress: ProgressState,
+  {
+    progress,
+    requiredBytes,
+  }: { progress: ProgressState; requiredBytes: bigint },
   resumed: TransactionJournal | undefined,
 ): Promise<PreparedTransaction> {
   const sourceRecords = desiredRecords(options.installedDepots)
   const desired = desiredRecords(options.desiredDepots)
   const stagedFiles = stagedFileLayout(changedFiles)
-  const requiredBytes = changedFiles.reduce(
-    (sum, entry) => sum + BigInt(entry.file.size),
-    0n,
-  )
   await validateObstructions(options.outputDirectory, source, changed)
-  if (resumed) {
-    const compressedSizes = uniqueCompressedChunkSizes(changedFiles)
-    progress.estimatedDownload =
-      resumed.estimatedDownloadBytes === undefined
-        ? [...compressedSizes].reduce(
-            (total, [key, size]) =>
-              resumed.completedChunks[key]?.source === 'local'
-                ? total - BigInt(size)
-                : total,
-            progress.estimatedDownload ?? 0n,
-          )
-        : BigInt(resumed.estimatedDownloadBytes)
-  }
   const allocatedBytes = resumed
     ? await stagedAllocatedBytes(
         options.outputDirectory,
@@ -363,7 +390,8 @@ async function prepareTransaction(
         completedChunks: {},
         logicalInstalledTotal: progress.logicalInstalledTotal.toString(),
         estimatedDownloadBytes: progress.estimatedDownload?.toString(),
-        retainedBytes: progress.logicalInstalledCompleted.toString(),
+        // Before staging begins, local reuse consists only of retained files.
+        retainedBytes: progress.reusedLocal.toString(),
         retainedFileCount:
           [...target.values()].filter((entry) => !isDirectory(entry.file))
             .length - stagedFiles.length,

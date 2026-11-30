@@ -111,17 +111,7 @@ async function reuseLocalChunks(
   const downloads = new Map<string, ChunkDestination[]>()
   for (const [key, group] of destinations) {
     throwIfAborted(options.signal)
-    const completed = journal.journal.completedChunks[key]
-    if (completed) {
-      const logicalBytes = group.reduce(
-        (sum, destination) => sum + BigInt(destination.chunk.cb_original),
-        0n,
-      )
-      progress.logicalInstalledCompleted += logicalBytes
-      if (completed.source === 'local') progress.reusedLocal += logicalBytes
-      progress.actualNetwork += BigInt(completed.networkBytes)
-      continue
-    }
+    if (journal.journal.completedChunks[key]) continue
     // A resumed ledger is the staging authority. Incomplete chunks must not
     // inspect live files whose contents may have changed since the checkpoint.
     if (journal.resumed) {
@@ -137,12 +127,8 @@ async function reuseLocalChunks(
       continue
     }
     const data = candidate.data
-    for (const destination of group) {
+    for (const destination of group)
       await writeChunk(destination.path, destination.chunk, data)
-      const bytes = BigInt(destination.chunk.cb_original)
-      progress.reusedLocal += bytes
-      progress.logicalInstalledCompleted += bytes
-    }
     if (progress.estimatedDownload === null)
       throw new ApplicationTransactionError(
         'planning',
@@ -156,6 +142,9 @@ async function reuseLocalChunks(
       estimatedDownloadBytes: progress.estimatedDownload.toString(),
     }
     await completeChunk(journal, key, 'local', 0)
+    const bytes = BigInt(data.length) * BigInt(group.length)
+    progress.reusedLocal += bytes
+    progress.operationBytesCompleted += bytes
     emitProgress(options, progress)
   }
   return downloads
@@ -211,22 +200,20 @@ async function downloadChunks(
         )
         throwIfAborted(controller.signal)
         progress.actualNetwork += BigInt(downloaded.networkBytes)
-        for (const destination of group) {
+        for (const destination of group)
           await writeChunk(
             destination.path,
             destination.chunk,
             downloaded.chunk,
           )
-          progress.logicalInstalledCompleted += BigInt(
-            destination.chunk.cb_original,
-          )
-        }
         await completeChunk(
           journal,
           chunkKey(group[0]!.chunk),
           'network',
           downloaded.networkBytes,
         )
+        progress.operationBytesCompleted +=
+          BigInt(downloaded.chunk.length) * BigInt(group.length)
         emitProgress(options, progress)
       } catch (error) {
         if (!controller.signal.aborted) controller.abort(error)

@@ -60,8 +60,8 @@ export interface DesiredApplicationDepot extends InstalledApplicationDepot {
 
 export interface ApplicationTransactionProgress {
   type: 'progress'
-  logicalInstalledCompleted: string
-  logicalInstalledTotal: string
+  operationBytesCompleted: string
+  operationBytesTotal: string
   reusedLocal: string
   actualNetwork: string
   estimatedDownloadBytes: string | null
@@ -136,8 +136,8 @@ export interface ResumableApplicationTransaction {
   desiredDepotIds: number[]
   desired: ApplicationDepotRecord[]
   paused: boolean
-  installedBytesCompleted: string
-  installedBytesTotal: string
+  operationBytesCompleted: string
+  operationBytesTotal: string
   reusedLocalBytes: string
   networkBytes: string
   estimatedDownloadBytes: string | null
@@ -218,7 +218,8 @@ export interface TransactionJournal {
 }
 
 export interface ProgressState {
-  logicalInstalledCompleted: bigint
+  operationBytesCompleted: bigint
+  operationBytesTotal: bigint
   logicalInstalledTotal: bigint
   reusedLocal: bigint
   actualNetwork: bigint
@@ -238,8 +239,8 @@ export function emitProgress(
 ): void {
   options.onEvent?.({
     type: 'progress',
-    logicalInstalledCompleted: progress.logicalInstalledCompleted.toString(),
-    logicalInstalledTotal: progress.logicalInstalledTotal.toString(),
+    operationBytesCompleted: progress.operationBytesCompleted.toString(),
+    operationBytesTotal: progress.operationBytesTotal.toString(),
     reusedLocal: progress.reusedLocal.toString(),
     actualNetwork: progress.actualNetwork.toString(),
     estimatedDownloadBytes: progress.estimatedDownload?.toString() ?? null,
