@@ -11,16 +11,16 @@ export function claimChangelogVersion(
   try {
     const preferences = storage ?? globalThis.localStorage
     const previous = preferences.getItem(storageKey)
-    const hasPrevious = previous !== null && releaseVersion.test(previous)
     if (
-      hasPrevious &&
+      previous !== null &&
+      releaseVersion.test(previous) &&
       version.localeCompare(previous, 'en', { numeric: true }) <= 0
     )
       return false
 
     // Record the version before showing the modal so the next launch stays quiet.
     preferences.setItem(storageKey, version)
-    return hasPrevious
+    return true
   } catch {
     return false
   }

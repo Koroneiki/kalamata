@@ -13,9 +13,9 @@ function memoryStorage() {
   }
 }
 
-test('opens the changelog once per newer release after recording a baseline', () => {
+test('opens the changelog on first launch and once per newer release', () => {
   const storage = memoryStorage()
-  expect(claimChangelogVersion('1.9.0', storage)).toBe(false)
+  expect(claimChangelogVersion('1.9.0', storage)).toBe(true)
   expect(claimChangelogVersion('1.9.0', storage)).toBe(false)
   expect(claimChangelogVersion('1.10.0', storage)).toBe(true)
   expect(claimChangelogVersion('1.10.0', storage)).toBe(false)
