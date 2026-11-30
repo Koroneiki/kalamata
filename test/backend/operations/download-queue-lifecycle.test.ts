@@ -576,7 +576,8 @@ test('releases the install path after a successful uninstall', async () => {
 
 test('pause keeps the queue occupied and resume continues the operation', async () => {
   const fixture = await setup()
-  const staging = deferred<void>()
+  const downloading = deferred<void>()
+  const urls = ['https://cdn1.example.com', 'https://cdn2.example.com']
   let calls = 0
   const queue = new DownloadQueueCoordinator(
     {
@@ -585,12 +586,15 @@ test('pause keeps the queue occupied and resume continues the operation', async 
         calls++
         if (calls === 1) {
           await writeQueueStagingJournal(options)
-          options.onEvent?.({ type: 'phase', phase: 'staging' })
-          staging.resolve()
+          options.onEvent?.({ type: 'phase', phase: 'downloading' })
+          options.onEvent?.({ type: 'content-servers', urls })
+          downloading.resolve()
           await new Promise((_, reject) =>
             options.signal!.addEventListener(
               'abort',
               () => {
+                options.onEvent?.({ type: 'content-servers', urls: [urls[0]!] })
+                options.onEvent?.({ type: 'content-servers', urls: [] })
                 void writeQueueStagingJournal(options, true).then(() =>
                   reject(options.signal!.reason),
                 )
@@ -610,10 +614,13 @@ test('pause keeps the queue occupied and resume continues the operation', async 
     installPath: fixture.installPath,
     depotIds: [DEPOTS[0].depotId],
   })
-  await staging.promise
+  await downloading.promise
   expect(await queue.pause()).toEqual({ accepted: true })
   await waitForTerminal(queue)
-  expect(queue.getOperationState().status).toBe('paused')
+  expect(queue.getOperationState()).toMatchObject({
+    status: 'paused',
+    activeServerUrls: urls,
+  })
   expect(queue.resume()).toEqual({ accepted: true })
   await waitForTerminal(queue)
   expect(queue.getOperationState().status).toBe('completed')

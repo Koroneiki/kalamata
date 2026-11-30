@@ -315,6 +315,8 @@ export interface PausedOperationState extends Omit<
   'status'
 > {
   status: 'paused'
+  /** Last known server URLs from before pausing. */
+  activeServerUrls?: string[]
 }
 
 export interface ResumableOperationState extends Omit<

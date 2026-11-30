@@ -171,6 +171,7 @@ export class DownloadQueueCoordinator {
   #historyDepotCount: number | undefined
   #displacedQueueItemId: string | undefined
   #pausing = false
+  #lastActiveServerUrls: string[] | undefined
   #cancelRequested = false
   readonly #repairRequirements = new Map<number, string>()
   // Keep failures visible on their game page and in Next up after another game starts.
@@ -612,6 +613,7 @@ export class DownloadQueueCoordinator {
     this.#controller = new AbortController()
     this.#commitStarted = false
     this.#pausing = false
+    this.#lastActiveServerUrls = undefined
     this.#cancelRequested = false
     this.#currentRequest = request
     this.#transactionId = undefined
@@ -1010,7 +1012,12 @@ export class DownloadQueueCoordinator {
     activeState: ActiveOperationState,
     disposition: OperationFailureDisposition,
   ): OperationState {
-    if (disposition.paused) return { ...activeState, status: 'paused' }
+    if (disposition.paused)
+      return {
+        ...activeState,
+        status: 'paused',
+        activeServerUrls: this.#lastActiveServerUrls,
+      }
     if (disposition.cancelled)
       return {
         status: 'cancelled',
@@ -1103,6 +1110,9 @@ export class DownloadQueueCoordinator {
     }
     if (event.type === 'progress') return this.handleProgressEvent(event)
     if (event.type === 'content-servers') {
+      // Pause closes connections before the queue can publish the paused state.
+      if (!this.#pausing && event.urls.length)
+        this.#lastActiveServerUrls = event.urls
       this.#state = { ...this.#state, activeServerUrls: event.urls }
       this.scheduleProgressEmission()
       return

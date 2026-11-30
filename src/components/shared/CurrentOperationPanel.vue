@@ -2,6 +2,7 @@
 import { computed, shallowRef, watch } from 'vue'
 
 import DownloadAppIdentity from '@/components/shared/DownloadAppIdentity.vue'
+import DownloadServers from '@/components/shared/DownloadServers.vue'
 import InlineOperationStatus from '@/components/shared/InlineOperationStatus.vue'
 import {
   isProgressOperation,
@@ -48,6 +49,16 @@ watch(
 
     <div class="min-w-0">
       <InlineOperationStatus :state="displayedState" />
+      <DownloadServers
+        v-if="
+          state.status === 'paused' ||
+          (state.status === 'active' &&
+            state.phase === 'downloading' &&
+            state.activeServerUrls?.length)
+        "
+        :urls="state.activeServerUrls ?? []"
+        class="px-2 text-xs sm:px-1"
+      />
     </div>
   </div>
 </template>
