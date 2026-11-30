@@ -20,6 +20,7 @@ import type {
   ResumeOperationResult,
 } from '@/types/rpc'
 import { bytePercentage, formatBytes } from '@/utils/bytes'
+import { isPausableOperationPhase } from '@/utils/operation'
 
 defineOptions({ inheritAttrs: false })
 
@@ -45,6 +46,7 @@ const steamPhaseLabels = {
   staging: 'RESERVING SPACE',
   downloading: 'DOWNLOADING',
   verifying: 'VERIFYING FILES',
+  'preparing-files': 'PREPARING FILES',
   committing: 'INSTALLING',
   reconciling: 'FINALIZING',
 } satisfies Record<OperationPhase, string>
@@ -103,12 +105,22 @@ const progress = computed(() => {
 })
 const downloadProgress = computed(() => {
   const state = progressState.value
-  // A recovered operation can report 'downloading' before any transfer.
-  if (state?.phase !== 'downloading' || state.networkBytes === '0') return null
+  if (
+    !state ||
+    ['preparing-files', 'committing', 'reconciling'].includes(state.phase)
+  )
+    return null
+
+  const estimate = state.estimatedDownloadBytes
+  const hasDownloadBytes = [state.networkBytes, estimate].some(
+    (bytes) => bytes !== null && bytes !== '0',
+  )
+  if (!hasDownloadBytes) return null
+
   const downloaded = formatBytes(state.networkBytes)
-  if (state.estimatedDownloadBytes === null)
+  if (estimate === null)
     return { text: downloaded, label: `${downloaded} downloaded` }
-  const total = formatBytes(state.estimatedDownloadBytes)
+  const total = formatBytes(estimate)
   return {
     text: `${downloaded} / ${total}`,
     label: `${downloaded} downloaded of an estimated ${total}`,
@@ -130,7 +142,7 @@ const canPause = computed(
   () =>
     !props.finished &&
     props.state.status === 'active' &&
-    ['staging', 'downloading', 'verifying'].includes(props.state.phase),
+    isPausableOperationPhase(props.state.phase),
 )
 const canResume = computed(
   () => !props.finished && ['paused', 'resumable'].includes(props.state.status),

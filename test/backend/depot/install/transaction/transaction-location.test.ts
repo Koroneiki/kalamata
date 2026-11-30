@@ -90,7 +90,7 @@ test('pauses and resumes staged bytes in appdata without creating game-side stat
       dataRoot,
       signal: controller.signal,
       onEvent: (event) => {
-        if (event.type === 'phase' && event.phase === 'verifying')
+        if (event.type === 'phase' && event.phase === 'preparing-files')
           controller.abort(
             Object.assign(new Error('pause'), { name: 'PauseError' }),
           )

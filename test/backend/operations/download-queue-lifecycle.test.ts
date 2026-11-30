@@ -627,14 +627,14 @@ test('pause keeps the queue occupied and resume continues the operation', async 
   expect(calls).toBe(2)
 })
 
-test('priority pauses current work and starts the selected queued app', async () => {
+test('priority can pause file preparation to start the selected queued app', async () => {
   const fixture = await setup()
   const selectedAppId = 30
   const selectedPath = join(fixture.root, 'selected-install')
   await mkdir(selectedPath)
   fixture.database.addLibraryEntry(selectedAppId)
   fixture.database.reserveInstallPath(selectedAppId, selectedPath)
-  const currentStaging = deferred<void>()
+  const preparingFiles = deferred<void>()
   const selectedStarted = deferred<void>()
   const finishSelected = deferred<void>()
   let currentCalls = 0
@@ -644,8 +644,8 @@ test('priority pauses current work and starts the selected queued app', async ()
       reconcileApplication: async (options) => {
         if (options.appId === APP_ID && currentCalls++ === 0) {
           await writeQueueStagingJournal(options)
-          options.onEvent?.({ type: 'phase', phase: 'staging' })
-          currentStaging.resolve()
+          options.onEvent?.({ type: 'phase', phase: 'preparing-files' })
+          preparingFiles.resolve()
           await new Promise((_, reject) =>
             options.signal!.addEventListener(
               'abort',
@@ -673,7 +673,7 @@ test('priority pauses current work and starts the selected queued app', async ()
     installPath: fixture.installPath,
     depotIds: [DEPOTS[0].depotId],
   })
-  await currentStaging.promise
+  await preparingFiles.promise
   const queued = await queue.queueDepotUpdate({
     appId: selectedAppId,
     desiredDepotIds: [],

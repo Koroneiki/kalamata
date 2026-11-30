@@ -11,7 +11,6 @@ import {
   setExecutable,
   writeChunk,
 } from '../filesystem.ts'
-import { normalizeManifestSeparators } from '../../manifests/manifest-utils.ts'
 import type { ManifestChunk, ManifestFile } from '../../manifests/types.ts'
 import { completeChunk } from './journal.ts'
 import { chunkKey, fileSize, isDirectory } from './projection.ts'
@@ -58,8 +57,8 @@ export async function prepareStagedFiles(
     options.onEvent?.({ type: 'phase', phase: 'downloading' })
   await downloadChunks(options, downloads, progress, journal)
 
-  options.onEvent?.({ type: 'phase', phase: 'verifying' })
-  await verifyStagedFiles(staged, options.signal)
+  options.onEvent?.({ type: 'phase', phase: 'preparing-files' })
+  await applyStagedFileModes(staged, options.signal)
   return staged
 }
 
@@ -76,10 +75,9 @@ async function createStagingLayout(
   const destinations = new Map<string, ChunkDestination[]>()
   for (const entry of changedFiles) {
     throwIfAborted(options.signal)
-    const relativePath = normalizeManifestSeparators(entry.file.filename)
-    const stagingPath = resolveManifestPath(stagingRoot, relativePath)
+    const stagingPath = resolveManifestPath(stagingRoot, entry.file.filename)
     if (!journal.resumed) await preallocate(stagingPath, fileSize(entry.file))
-    staged.push({ entry, relativePath, stagingPath })
+    staged.push({ entry, stagingPath })
     // SAFETY: changedFiles comes from the desired projection, whose depots include a ChunkClient.
     const depot = entry.depot as ChunkDestination['depot']
     for (const chunk of entry.file.chunks) {
@@ -150,22 +148,13 @@ async function reuseLocalChunks(
   return downloads
 }
 
-async function verifyStagedFiles(
+async function applyStagedFileModes(
   staged: StagedFile[],
   signal?: AbortSignal,
 ): Promise<void> {
   for (const item of staged) {
     throwIfAborted(signal)
-    try {
-      await setExecutable(item.stagingPath, item.entry.file)
-    } catch (error) {
-      if (isFilesystemError(error)) throw error
-      throw new ApplicationTransactionError(
-        'integrity',
-        `Staged file failed SHA-1 verification: ${item.relativePath}`,
-        { cause: error },
-      )
-    }
+    await setExecutable(item.stagingPath, item.entry.file)
   }
 }
 

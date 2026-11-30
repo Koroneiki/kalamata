@@ -78,6 +78,7 @@ export type ApplicationTransactionEvent =
         | 'staging'
         | 'downloading'
         | 'verifying'
+        | 'preparing-files'
         | 'committing'
         | 'persisting-local'
         | 'reconciling'
@@ -151,7 +152,6 @@ export interface ProjectionEntry {
 
 export interface StagedFile {
   entry: ProjectionEntry
-  relativePath: string
   stagingPath: string
 }
 

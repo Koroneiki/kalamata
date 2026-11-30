@@ -37,6 +37,7 @@ import type {
   ResumeOperationResult,
   StartDownloadRequest,
 } from '../../types/rpc.ts'
+import { isPausableOperationPhase } from '../../utils/operation.ts'
 import {
   planApplication,
   type ApplicationPlanRequest,
@@ -497,10 +498,7 @@ export class DownloadQueueCoordinator {
   async pause(): Promise<PauseOperationResult> {
     if (this.#state.status !== 'active' || !this.#controller)
       return { accepted: false, reason: 'no-active-operation' }
-    if (
-      this.#commitStarted ||
-      !['staging', 'downloading', 'verifying'].includes(this.#state.phase)
-    )
+    if (this.#commitStarted || !isPausableOperationPhase(this.#state.phase))
       return { accepted: false, reason: 'invalid-phase' }
     const runPromise = this.#runPromise
     const reason = new Error('Operation paused by request')
@@ -771,7 +769,7 @@ export class DownloadQueueCoordinator {
       this.#state.status === 'active' &&
       Boolean(this.#currentRequest) &&
       !this.#commitStarted &&
-      ['staging', 'downloading', 'verifying'].includes(this.#state.phase)
+      isPausableOperationPhase(this.#state.phase)
     )
   }
 

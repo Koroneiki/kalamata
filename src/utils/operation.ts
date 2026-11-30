@@ -1,4 +1,10 @@
-import type { OperationKind } from '../types/rpc.ts'
+import type { OperationKind, OperationPhase } from '../types/rpc.ts'
+
+export function isPausableOperationPhase(phase: OperationPhase): boolean {
+  return ['staging', 'downloading', 'verifying', 'preparing-files'].includes(
+    phase,
+  )
+}
 
 export function operationCompletionMessage(
   kind: OperationKind,

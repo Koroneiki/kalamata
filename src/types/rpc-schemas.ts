@@ -212,6 +212,7 @@ const operationPhaseSchema = z.enum([
   'staging',
   'downloading',
   'verifying',
+  'preparing-files',
   'committing',
   'reconciling',
 ])

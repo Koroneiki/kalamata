@@ -277,6 +277,7 @@ export type OperationPhase =
   | 'staging'
   | 'downloading'
   | 'verifying'
+  | 'preparing-files'
   | 'committing'
   | 'reconciling'
 
