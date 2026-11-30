@@ -5,7 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
 import vueDevTools from 'vite-plugin-vue-devtools'
-import { electrobunViteAliases } from './.hutch/devkit/api/config/electrobun-vite'
+import { electrobunViteAliases } from './.hutch/devkit/api/config/electrobun-vite.ts'
 
 export default defineConfig({
   base: './',
