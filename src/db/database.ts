@@ -142,7 +142,8 @@ export class KalamataDatabase {
   }
 
   close(): void {
-    this.sqlite.close()
+    // Finalize Drizzle's prepared statements so Windows releases the database files.
+    this.sqlite.close(true)
   }
 
   getLibrary(): LibraryEntry[] {

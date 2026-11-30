@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { installStateDirectory } from '../../../../../src/backend/depot/install/internal-paths.ts'
 import {
   getResumableApplicationTransaction,
@@ -35,10 +35,10 @@ function crossVolume(game: string, dataRoot: string) {
   // Exercise EXDEV without requiring a mounted second volume on every test host.
   const rename = spyOn(fs, 'rename').mockImplementation(
     async (source, destination) => {
-      const fromGame = String(source).startsWith(`${game}/`)
-      const toData = String(destination).startsWith(`${dataRoot}/`)
-      const fromData = String(source).startsWith(`${dataRoot}/`)
-      const toGame = String(destination).startsWith(`${game}/`)
+      const fromGame = String(source).startsWith(`${game}${sep}`)
+      const toData = String(destination).startsWith(`${dataRoot}${sep}`)
+      const fromData = String(source).startsWith(`${dataRoot}${sep}`)
+      const toGame = String(destination).startsWith(`${game}${sep}`)
       if ((fromGame && toData) || (fromData && toGame))
         throw Object.assign(new Error('different volumes'), { code: 'EXDEV' })
       await nativeRename(source, destination)
