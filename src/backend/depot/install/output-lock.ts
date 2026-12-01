@@ -1,14 +1,8 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Database } from 'bun:sqlite'
-import { z } from 'zod'
+import { acquireFileLock } from '../../shared/file-lock.ts'
 import { installStateDirectory } from './internal-paths.ts'
 import { assertSafeInternalStatePaths } from './internal-state.ts'
-
-const sqliteLockErrorSchema = z.object({
-  code: z.string().optional(),
-  errno: z.number().int().optional(),
-})
 
 export class OutputLockBusyError extends Error {
   constructor(outputDirectory: string, options?: ErrorOptions) {
@@ -39,35 +33,8 @@ export async function acquireOutputLock(
   await assertSafeInternalStatePaths(directory)
   const ownerPath = join(directory, 'download.lock')
   await mkdir(directory, { recursive: true })
-  let database: Database | undefined
-  try {
-    database = new Database(ownerPath, { create: true })
-    database.exec('PRAGMA busy_timeout = 0; BEGIN EXCLUSIVE;')
-  } catch (error) {
-    database?.close(false)
-    if (error instanceof Error && isSqliteLockContention(error))
-      throw new OutputLockBusyError(outputDirectory, { cause: error })
-    throw error
-  }
-  let released = false
-  return async () => {
-    if (released) return
-    released = true
-    try {
-      database.exec('COMMIT')
-    } finally {
-      database.close(false)
-    }
-  }
-}
-
-function isSqliteLockContention(error: Error): boolean {
-  const parsed = sqliteLockErrorSchema.safeParse(error)
-  if (!parsed.success) return false
-  const { code, errno } = parsed.data
-  if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED') return true
-  // SQLite extended result codes retain the primary result in the low byte.
-  if (errno === undefined) return false
-  const primaryCode = errno & 0xff
-  return primaryCode === 5 || primaryCode === 6
+  return acquireFileLock(
+    ownerPath,
+    (cause) => new OutputLockBusyError(outputDirectory, { cause }),
+  )
 }

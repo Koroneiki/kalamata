@@ -4,6 +4,10 @@ import type { Fetcher } from '../shared/network-diagnostics.ts'
 
 export const achievementImagesPath = 'img/kalamata-achievements'
 
+// Match the GSE tools' Steam asset pool and Kalamata's ColdClient generator deadline.
+const iconDownloadConcurrency = 20
+const requestTimeoutMs = 30_000
+
 const iconName = z
   .string()
   .max(255)
@@ -63,27 +67,23 @@ export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
     const url = `https://steamcommunity.com/achievements/${appId}?l=english`
     const response = await fetchSteamFile(fetcher, url)
     const achievements = parseAchievements(await response.text(), appId)
-    if (achievements.length) {
-      const images = await downloadAchievementImages(
-        appId,
-        achievements,
-        fetcher,
-      )
-      const percentages = await loadPercentages(appId, fetcher, warnings)
-      const entries = achievements.map((achievement) => ({
-        name: achievement.api_name,
-        displayName: achievement.name,
-        description: achievement.description,
-        hidden: achievement.hidden ? '1' : '0',
-        icon: imagePath(achievement.icon_achieved),
-        icon_gray: imagePath(achievement.icon_unachieved),
-        unlock_percentage: percentages.get(achievement.api_name),
-      }))
-      files = { json: `${JSON.stringify(entries, null, 2)}\n`, images }
-    }
+    // An empty schema supersedes the prior files; only an unavailable one preserves them.
+    if (!achievements.length) return { files: null, warnings }
+    const images = await downloadAchievementImages(appId, achievements, fetcher)
+    const percentages = await loadPercentages(appId, fetcher, warnings)
+    const entries = achievements.map((achievement) => ({
+      name: achievement.api_name,
+      displayName: achievement.name,
+      description: achievement.description,
+      hidden: achievement.hidden ? '1' : '0',
+      icon: imagePath(achievement.icon_achieved),
+      icon_gray: imagePath(achievement.icon_unachieved),
+      unlock_percentage: percentages.get(achievement.api_name),
+    }))
+    files = { json: `${JSON.stringify(entries, null, 2)}\n`, images }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
-    warnings.push(`Achievement files unavailable: ${reason}.`)
+    warnings.push(`Achievement files unavailable: ${reason}`)
   }
   return { files, warnings }
 }
@@ -149,20 +149,30 @@ async function downloadAchievementImages(
     throw new Error('Steam returned conflicting achievement icon filenames')
 
   const controller = new AbortController()
-  const downloads = [...filenames].map(async (filename) => {
-    const url = `https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/${appId}/${filename}`
-    const response = await fetchSteamFile(fetcher, url, controller.signal)
-    const bytes = Buffer.from(await response.arrayBuffer())
-    // VS26 only decodes PNG and JPEG, even if a CDN sends a successful response.
-    const signature = filename.toLowerCase().endsWith('.png')
-      ? pngSignature
-      : jpegSignature
-    if (!bytes.subarray(0, signature.length).equals(signature))
-      throw new Error(`Invalid image for ${filename}`)
-    return [filename, bytes] as const
-  })
+  const pending = filenames.values()
+  const images = new Map<string, Uint8Array>()
+  async function downloadIcons() {
+    for (const filename of pending) {
+      controller.signal.throwIfAborted()
+      const url = `https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/${appId}/${filename}`
+      const response = await fetchSteamFile(fetcher, url, controller.signal)
+      const bytes = Buffer.from(await response.arrayBuffer())
+      // VS26 only decodes PNG and JPEG, even if a CDN sends a successful response.
+      const signature = filename.toLowerCase().endsWith('.png')
+        ? pngSignature
+        : jpegSignature
+      if (!bytes.subarray(0, signature.length).equals(signature))
+        throw new Error(`Invalid image for ${filename}`)
+      images.set(filename, bytes)
+    }
+  }
+  const downloads = Array.from(
+    { length: Math.min(filenames.size, iconDownloadConcurrency) },
+    downloadIcons,
+  )
   try {
-    return new Map(await Promise.all(downloads))
+    await Promise.all(downloads)
+    return images
   } catch (error) {
     controller.abort()
     await Promise.allSettled(downloads)
@@ -178,7 +188,11 @@ async function fetchSteamFile(
   url: string,
   signal?: AbortSignal,
 ) {
-  const response = await fetcher(url, { redirect: 'error', signal })
+  const deadline = AbortSignal.timeout(requestTimeoutMs)
+  const response = await fetcher(url, {
+    redirect: 'error',
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  })
   if (response.ok) return response
   await response.body?.cancel()
   throw new Error(

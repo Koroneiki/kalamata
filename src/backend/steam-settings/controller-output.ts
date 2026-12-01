@@ -1,0 +1,87 @@
+import { createHash } from 'node:crypto'
+import {
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
+import { join } from 'node:path'
+import { z } from 'zod'
+
+const ownershipSchema = z.record(z.string(), z.hash('sha256'))
+
+export async function writeControllerSettings(
+  next: string,
+  actionSets: ReadonlyMap<string, string>,
+) {
+  const directory = join(next, 'controller')
+  const entry = await lstat(directory, { throwIfNoEntry: false })
+  if (entry && !entry.isDirectory()) return
+
+  const manifest = join(next, '.kalamata-controller.json')
+  const owned = await readOwnership(manifest)
+  const occupied = entry
+    ? await removeGeneratedBindings(directory, owned)
+    : new Set<string>()
+  const files = [...actionSets].filter(
+    ([name]) => !occupied.has(filenameKey(name)),
+  )
+  if (files.length) {
+    await mkdir(directory, { recursive: true })
+    for (const [name, content] of files)
+      await writeFile(join(directory, name), content, { flag: 'wx' })
+    const hashes = files.map(([name, content]) => [name, hash(content)])
+    await writeFile(
+      manifest,
+      `${JSON.stringify(Object.fromEntries(hashes))}\n`,
+      {
+        flag: 'wx',
+      },
+    )
+  }
+}
+
+async function readOwnership(manifest: string) {
+  const entry = await lstat(manifest, { throwIfNoEntry: false })
+  if (!entry?.isFile()) return new Map<string, string>()
+  const content = await readFile(manifest, 'utf8')
+  await rm(manifest)
+  try {
+    const parsed = ownershipSchema.safeParse(JSON.parse(content))
+    if (parsed.success) return new Map(Object.entries(parsed.data))
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+  }
+  // Without a valid record, existing bindings might be manual.
+  return new Map<string, string>()
+}
+
+async function removeGeneratedBindings(
+  directory: string,
+  owned: ReadonlyMap<string, string>,
+) {
+  const occupied = new Set<string>()
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name)
+    const previousHash = owned.get(entry.name)
+    // An edited generated file is now a manual binding.
+    if (
+      entry.isFile() &&
+      previousHash &&
+      hash(await readFile(path)) === previousHash
+    )
+      await rm(path)
+    else occupied.add(filenameKey(entry.name))
+  }
+  return occupied
+}
+
+function hash(content: string | Buffer) {
+  return createHash('sha256').update(content).digest('hex')
+}
+
+function filenameKey(name: string) {
+  return name.toLowerCase().normalize('NFC')
+}

@@ -24,7 +24,12 @@ game installation, Steam credentials, or API key. Cloud directory metadata is
 written with automatic directory creation disabled.
 
 Use a dedicated output directory per AppID. Regenerating the same AppID keeps
-files the generator doesn't manage. If Steam's public achievement data or a
-referenced icon is unavailable, the previous achievement files are kept.
+files the generator doesn't manage, including custom or edited controller
+bindings. A retry recovers an interrupted publish before fetching fresh
+metadata. Keep the `.steam_settings.lock` file alongside `steam_settings` so
+concurrent runs share the same lock.
+
+If Steam's public achievement data or a referenced icon is unavailable, the
+previous achievement files are kept. A confirmed empty schema removes them.
 Unlock rates are optional. The command doesn't generate typed stats,
 achievement progress rules, or inventory data.

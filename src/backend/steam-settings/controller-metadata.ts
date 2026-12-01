@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { networkFetch } from '../shared/network-diagnostics.ts'
+import type { Fetcher } from '../shared/network-diagnostics.ts'
 import type { SteamSession } from '../steam/steam-session.ts'
 import type { AppMetadata } from './app-metadata.ts'
 import { parseControllerVdf } from './controller-vdf.ts'
@@ -64,6 +64,7 @@ interface ControllerSettings {
 export async function loadControllerSettings(
   app: AppMetadata,
   session: Pick<SteamSession, 'getClient'>,
+  fetcher: Fetcher,
 ): Promise<ControllerSettings> {
   const candidates = controllerCandidates(app)
   const warnings: string[] = []
@@ -94,7 +95,7 @@ export async function loadControllerSettings(
   // GBE has one set of files for XInput, so use the first usable layout
   // instead of mixing bindings from competing defaults.
   for (const { id, type } of candidates) {
-    const mapping = await tryController(id, type, files[id], warnings)
+    const mapping = await tryController(id, type, files[id], warnings, fetcher)
     if (mapping) return { ...mapping, warnings }
   }
   return empty
@@ -105,9 +106,10 @@ async function tryController(
   advertisedType: string,
   file: z.infer<typeof publicFile>,
   warnings: string[],
+  fetcher: Fetcher,
 ) {
   try {
-    const vdf = await downloadVdf(file)
+    const vdf = await downloadVdf(file, fetcher)
     const parsed = parseControllerVdf(vdf, advertisedType)
     const type = xboxTypes.get(parsed.type)
     if (!type || !parsed.actionSets.size) {
@@ -129,9 +131,12 @@ async function tryController(
   }
 }
 
-async function downloadVdf(file: z.infer<typeof publicFile>): Promise<string> {
+async function downloadVdf(
+  file: z.infer<typeof publicFile>,
+  fetcher: Fetcher,
+): Promise<string> {
   if (!file) throw new Error('Steam did not expose a public download')
-  const response = await networkFetch(file.file_url, { redirect: 'error' })
+  const response = await fetcher(file.file_url, { redirect: 'error' })
   if (!response.ok) {
     await response.body?.cancel()
     throw new Error(`Steam download returned HTTP ${response.status}`)

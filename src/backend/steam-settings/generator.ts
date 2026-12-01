@@ -1,14 +1,5 @@
-import {
-  cp,
-  lstat,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from 'node:fs/promises'
-import { join, relative, resolve, sep } from 'node:path'
+import { cp, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join, relative, sep } from 'node:path'
 import { steamIdSchema } from '../../types/schemas.ts'
 import { type Fetcher, networkFetch } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
@@ -28,6 +19,8 @@ import {
 } from './app-metadata.ts'
 import { cloudDirectories } from './cloud-directories.ts'
 import { loadControllerSettings } from './controller-metadata.ts'
+import { writeControllerSettings } from './controller-output.ts'
+import { publishSteamSettings } from './publication.ts'
 
 // Explicit defaults from the VS26 examples, without sample paths or user IDs.
 const mainDefaults = `[main::general]
@@ -56,11 +49,31 @@ export async function generateSteamSettings(
   fetcher: Fetcher = networkFetch,
 ) {
   const appId = steamIdSchema.parse(appIdInput)
+  return publishSteamSettings(outputParent, (next, destination) =>
+    generateStagedSettings(
+      appId,
+      next,
+      destination,
+      products,
+      session,
+      fetcher,
+    ),
+  )
+}
+
+async function generateStagedSettings(
+  appId: number,
+  next: string,
+  steamSettingsDirectory: string,
+  products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>,
+  session: Pick<SteamSession, 'getClient'>,
+  fetcher: Fetcher,
+) {
   const product = await products.getProductInfo(appId)
   const metadata = parseAppMetadata(product)
   const [dlc, controller, achievements] = await Promise.all([
     products.getListedDlcInfo(product, linkedDlcAppIds(metadata, appId)),
-    loadControllerSettings(metadata, session),
+    loadControllerSettings(metadata, session, fetcher),
     loadAchievementSettings(appId, fetcher),
   ])
   const languages = supportedLanguages(metadata)
@@ -109,64 +122,43 @@ saves_folder_name=GSE Saves
   if (appBranches.length)
     files.set('branches.json', `${JSON.stringify(appBranches, null, 2)}\n`)
 
-  const steamSettingsDirectory = await publishSettings(
-    outputParent,
+  await stageSettings(next, steamSettingsDirectory, {
     files,
     required,
-    controller.actionSets,
-    achievements.files,
-  )
+    actionSets: controller.actionSets,
+    achievements: achievements.files,
+  })
   return {
     steamSettingsDirectory,
     warnings: [...controller.warnings, ...achievements.warnings],
   }
 }
 
-async function publishSettings(
-  outputParent: string,
-  files: ReadonlyMap<string, string>,
-  required: ReadonlyMap<string, string>,
-  actionSets: ReadonlyMap<string, string>,
-  achievements: AchievementFiles | undefined,
+async function stageSettings(
+  next: string,
+  existing: string,
+  settings: {
+    files: ReadonlyMap<string, string>
+    required: ReadonlyMap<string, string>
+    actionSets: ReadonlyMap<string, string>
+    achievements: AchievementFiles | null | undefined
+  },
 ) {
-  const parent = resolve(outputParent)
-  await mkdir(parent, { recursive: true })
-  const steamSettingsDirectory = join(parent, 'steam_settings')
-  const stage = join(parent, '.steam_settings.stage')
-  // Exclusive creation also guards replacements made by other CLI processes.
-  await mkdir(stage)
-  const next = join(stage, 'next')
-  const previous = join(stage, 'previous')
-  let published = false
-  try {
-    await mkdir(next)
-    for (const [path, content] of files)
-      await writeFile(join(next, path), content, { flag: 'wx' })
-    if (actionSets.size) {
-      const directory = join(next, 'controller')
-      await mkdir(directory)
-      for (const [path, content] of actionSets)
-        await writeFile(join(directory, path), content, { flag: 'wx' })
-    }
-    if (achievements) await writeAchievements(next, achievements)
-    await preserveUnreplacedFiles(
-      steamSettingsDirectory,
-      next,
-      required,
-      !!achievements,
-    )
-    for (const [path, expected] of required) {
-      if ((await readFile(join(next, path), 'utf8')) !== expected)
-        throw new Error(`Staged steam_settings has invalid ${path}`)
-    }
-    await replaceDirectory(next, steamSettingsDirectory, previous)
-    published = true
-  } finally {
-    await rm(next, { recursive: true, force: true })
-    if (published) await rm(previous, { recursive: true, force: true })
-    if (!(await lstat(previous, { throwIfNoEntry: false }))) await rmdir(stage)
+  for (const [path, content] of settings.files)
+    await writeFile(join(next, path), content, { flag: 'wx' })
+  if (settings.achievements)
+    await writeAchievements(next, settings.achievements)
+  await preserveUnreplacedFiles(
+    existing,
+    next,
+    settings.required,
+    settings.achievements !== undefined,
+  )
+  await writeControllerSettings(next, settings.actionSets)
+  for (const [path, expected] of settings.required) {
+    if ((await readFile(join(next, path), 'utf8')) !== expected)
+      throw new Error(`Staged steam_settings has invalid ${path}`)
   }
-  return steamSettingsDirectory
 }
 
 async function writeAchievements(
@@ -214,34 +206,9 @@ async function preserveUnreplacedFiles(
     force: false,
     filter: (source) => {
       const path = relative(existing, source).split(sep).join('/').toLowerCase()
-      return !regenerated.has(path) && !/^controller\/[^/]+\.txt$/u.test(path)
+      return !regenerated.has(path)
     },
   })
-}
-
-async function replaceDirectory(
-  next: string,
-  destination: string,
-  previous: string,
-) {
-  const existing = await lstat(destination, { throwIfNoEntry: false })
-  if (existing && !existing.isDirectory())
-    throw new Error(`Expected a directory at ${destination}`)
-  if (existing) await rename(destination, previous)
-  try {
-    await rename(next, destination)
-  } catch (error) {
-    if (!existing) throw error
-    try {
-      await rename(previous, destination)
-    } catch (restoreError) {
-      throw new AggregateError(
-        [error, restoreError],
-        `Could not restore ${destination}; previous settings are in ${previous}`,
-      )
-    }
-    throw error
-  }
 }
 
 function linesFile(lines: (string | number)[]): string {

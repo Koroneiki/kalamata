@@ -4,12 +4,14 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Fetcher } from '../../src/backend/shared/network-diagnostics.ts'
+import { loadAchievementSettings } from '../../src/backend/steam-settings/achievement-metadata.ts'
 import { parseControllerVdf } from '../../src/backend/steam-settings/controller-vdf.ts'
 import { generateSteamSettings } from '../../src/backend/steam-settings/generator.ts'
 import { ProductInfoService } from '../../src/backend/steam/product-info-service.ts'
@@ -133,7 +135,10 @@ test('generates published metadata and preserves the previous output for an unkn
       'configs.user.ini',
       'steam_appid.txt',
     ])
-    expect(await readdir(root)).toEqual(['steam_settings'])
+    expect((await readdir(root)).sort()).toEqual([
+      '.steam_settings.lock',
+      'steam_settings',
+    ])
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -173,6 +178,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
   }
   let servePage = true
   let serveRates = true
+  let noAchievements = false
   let brokenIcon = false
   let unlockedIcon = 'color.png'
   const fetcher: Fetcher = async (input) => {
@@ -180,9 +186,12 @@ test('refreshes achievements and their icons as a group and keeps previous files
     switch (url.hostname) {
       case 'steamcommunity.com':
         return servePage
-          ? achievementPage(appId, [
-              [{ ...achievement, icon_achieved: unlockedIcon }],
-            ])
+          ? achievementPage(
+              appId,
+              noAchievements
+                ? []
+                : [[{ ...achievement, icon_achieved: unlockedIcon }]],
+            )
           : new Response('', { status: 503 })
       case 'api.steampowered.com':
         return serveRates
@@ -265,9 +274,183 @@ test('refreshes achievements and their icons as a group and keeps previous files
     expect(
       await readFile(join(settings, 'controller', 'glyphs', 'button.png')),
     ).toEqual(icon)
+
+    noAchievements = true
+    await writeFile(join(settings, 'img', 'manual.png'), icon)
+    const emptied = await generate()
+    expect(emptied.warnings).not.toContainEqual(
+      expect.stringContaining('Achievement files unavailable'),
+    )
+    expect(await readdir(settings)).not.toContain('achievements.json')
+    expect(await readdir(join(settings, 'img'))).toEqual(['manual.png'])
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('recovers interrupted settings before fetching and excludes a concurrent run', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-recovery-'))
+  const appId = 620
+  const product: ProductInfo = {
+    appId,
+    appinfo: {
+      appid: `${appId}`,
+      common: { name: 'Test game', type: 'Game', gameid: `${appId}` },
+    },
+    changenumber: 1,
+    missingToken: false,
+  }
+  const products = {
+    getProductInfo: async () => product,
+    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+  }
+  const session = {
+    getClient: async (): Promise<never> => {
+      throw new Error('No controller mapping')
+    },
+  }
+  const generate = (source = products) =>
+    generateSteamSettings(appId, root, source, session, emptyAchievements)
+  try {
+    const { steamSettingsDirectory: settings } = await generate()
+    const manualFile = join(settings, 'leaderboards.txt')
+    await writeFile(manualFile, 'custom=1=1\n')
+    const stage = join(root, '.steam_settings.stage')
+    const next = join(stage, 'next')
+    await mkdir(next, { recursive: true })
+    await writeFile(join(next, 'steam_appid.txt'), '999\n')
+    await rename(settings, join(stage, 'previous'))
+
+    const entered = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const retry = generate({
+      ...products,
+      getProductInfo: async () => {
+        entered.resolve()
+        await finish.promise
+        throw new Error('Steam unavailable')
+      },
+    })
+    try {
+      await Promise.race([entered.promise, retry])
+      expect(await readFile(manualFile, 'utf8')).toBe('custom=1=1\n')
+      await expect(generate()).rejects.toThrow('Another generator')
+    } finally {
+      finish.resolve()
+      await expect(retry).rejects.toThrow('Steam unavailable')
+    }
+
+    await generate()
+    expect(await readFile(manualFile, 'utf8')).toBe('custom=1=1\n')
+    expect(await readdir(root)).not.toContain('.steam_settings.stage')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('regeneration retires unchanged generated bindings and preserves custom and edited files', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-controller-'))
+  const appId = 620
+  let mappingAvailable = false
+  const products = {
+    getProductInfo: async (): Promise<ProductInfo> => {
+      const appinfo = {
+        appid: `${appId}`,
+        common: { name: 'Test game', type: 'Game', gameid: `${appId}` },
+        steamcontrollerconfigfileids: mappingAvailable ? '100' : undefined,
+      } as const
+      return { appId, appinfo, changenumber: 1, missingToken: false }
+    },
+    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+  }
+  const session = {
+    getClient: async () =>
+      ({
+        getPublishedFileDetails: async () => ({
+          files: {
+            100: {
+              result: 1,
+              visibility: 0,
+              file_url: 'https://cdn.akamai.steamstatic.com/layout.vdf',
+            },
+          },
+        }),
+      }) as never,
+  }
+  const vdf = `"controller_mappings" {
+    "controller_type" "controller_xboxone"
+    "group" { "id" "1" "mode" "joystick_move" "gameactions" {
+      "Stale" "Move" "Edited" "Move" "Custom" "Move"
+    } }
+    "preset" { "name" "Stale" "group_source_bindings" { "1" "joystick active" } }
+    "preset" { "name" "Edited" "group_source_bindings" { "1" "joystick active" } }
+    "preset" { "name" "Custom" "group_source_bindings" { "1" "joystick active" } }
+  }`
+  const fetcher: Fetcher = (input) =>
+    new URL(String(input)).pathname.endsWith('.vdf')
+      ? Promise.resolve(new Response(vdf))
+      : emptyAchievements(input)
+  const generate = () =>
+    generateSteamSettings(appId, root, products, session, fetcher)
+  try {
+    const { steamSettingsDirectory } = await generate()
+    const controller = join(steamSettingsDirectory, 'controller')
+    await mkdir(controller)
+    await writeFile(join(controller, 'custom.txt'), 'Manual=A\n')
+
+    mappingAvailable = true
+    await generate()
+    expect((await readdir(controller)).sort()).toEqual([
+      'Edited.txt',
+      'Stale.txt',
+      'custom.txt',
+    ])
+    await writeFile(join(controller, 'Edited.txt'), 'Manual=B\n')
+    await generate()
+    expect(await readFile(join(controller, 'Edited.txt'), 'utf8')).toBe(
+      'Manual=B\n',
+    )
+
+    mappingAvailable = false
+    await generate()
+    expect((await readdir(controller)).sort()).toEqual([
+      'Edited.txt',
+      'custom.txt',
+    ])
+    expect(await readFile(join(controller, 'custom.txt'), 'utf8')).toBe(
+      'Manual=A\n',
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('downloads large achievement sets without starting all icon requests at once', async () => {
+  const appId = 620
+  const achievements = Array.from({ length: 60 }, (_, index) => ({
+    api_name: `ACH_${index}`,
+    name: `Achievement ${index}`,
+    hidden: false,
+    icon_achieved: `color-${index}.png`,
+    icon_unachieved: `gray-${index}.png`,
+  }))
+  let inFlight = 0
+  let peak = 0
+  const result = await loadAchievementSettings(appId, async (input, init) => {
+    const host = new URL(String(input)).hostname
+    if (host === 'steamcommunity.com')
+      return achievementPage(appId, [achievements])
+    if (host === 'api.steampowered.com')
+      return Response.json({ achievementpercentages: { achievements: [] } })
+    expect(init?.signal?.aborted).toBe(false)
+    peak = Math.max(peak, ++inFlight)
+    await Promise.resolve()
+    inFlight--
+    return new Response(Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10))
+  })
+  expect(result.files?.images.size).toBe(120)
+  expect(peak).toBeGreaterThan(1)
+  expect(peak).toBeLessThan(120)
 })
 
 const emptyAchievements: Fetcher = async (input) => {
