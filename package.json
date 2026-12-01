@@ -16,7 +16,8 @@
     "lint": "electrobun prepare && oxlint",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "fallow": "fallow"
+    "fallow": "fallow",
+    "steam-settings": "bun src/backend/steam-settings/cli.ts"
   },
   "dependencies": {
     "@lucide/vue": "^1.84.0",

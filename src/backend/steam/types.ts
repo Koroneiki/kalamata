@@ -10,6 +10,10 @@ export interface ContentServer {
 }
 
 export interface SteamContentUser extends SteamUser {
+  // The runtime accepts decimal strings for protobuf uint64 IDs without
+  // narrowing them to JS numbers, and wraps the Promise result in { files }.
+  getPublishedFileDetails: SteamUser['getPublishedFileDetails'] &
+    ((ids: string[]) => Promise<{ files: object }>)
   getContentServers(appId: number): Promise<{ servers: ContentServer[] }>
   getCDNAuthToken(
     appId: number,

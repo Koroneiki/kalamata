@@ -176,6 +176,18 @@ export class ProductInfoService {
     return this.baseBatch.request(appId, fresh)
   }
 
+  async getListedDlcInfo(
+    product: ProductInfo,
+    linkedAppIds: number[],
+  ): Promise<Pick<ProductInfoResult, 'listedDlcAppIds' | 'dlcProducts'>> {
+    const listedDlcAppIds = [
+      ...new Set([...directDlcAppIds(product), ...linkedAppIds]),
+    ]
+    // Settings generation needs published names, independent of store/package grants.
+    const dlcProducts = await this.getDlcProducts(listedDlcAppIds, false)
+    return { listedDlcAppIds, dlcProducts }
+  }
+
   private async fetchBaseBatch(
     appIds: number[],
     epoch: number,
