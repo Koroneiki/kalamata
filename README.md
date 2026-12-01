@@ -18,11 +18,13 @@ bun run steam-settings 981750 ./generated/981750
 ```
 
 The command writes `steam_settings` inside the given output directory, using
-public Steam metadata and supported Xbox 360/One Steam Input bindings. It needs
-no game installation, Steam credentials, or API key. Controller omissions are
-reported as warnings. Cloud directory metadata is written with automatic
-directory creation disabled.
+public Steam metadata, supported Xbox 360/One Steam Input bindings, and public
+achievements with icons and global unlock rates where available. It needs no
+game installation, Steam credentials, or API key. Cloud directory metadata is
+written with automatic directory creation disabled.
 
-Use a dedicated output directory: a successful regeneration replaces the
-entire `steam_settings` folder. This command does not generate achievements,
-stats, or inventory data.
+Use a dedicated output directory per AppID. Regenerating the same AppID keeps
+files the generator doesn't manage. If Steam's public achievement data or a
+referenced icon is unavailable, the previous achievement files are kept.
+Unlock rates are optional. The command doesn't generate typed stats,
+achievement progress rules, or inventory data.

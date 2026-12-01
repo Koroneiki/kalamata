@@ -1,10 +1,19 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Fetcher } from '../../src/backend/shared/network-diagnostics.ts'
 import { parseControllerVdf } from '../../src/backend/steam-settings/controller-vdf.ts'
 import { generateSteamSettings } from '../../src/backend/steam-settings/generator.ts'
 import { ProductInfoService } from '../../src/backend/steam/product-info-service.ts'
+import type { ProductInfo } from '../../src/backend/steam/types.ts'
 
 test('generates published metadata and preserves the previous output for an unknown AppID', async () => {
   const apps = new Map([
@@ -83,6 +92,7 @@ test('generates published metadata and preserves the previous output for an unkn
       root,
       products,
       session,
+      emptyAchievements,
     )
     const read = (file: string) =>
       readFile(join(steamSettingsDirectory, file), 'utf8')
@@ -114,7 +124,7 @@ test('generates published metadata and preserves the previous output for an unkn
     expect(await read('steam_appid.txt')).toBe('100\n')
     expect(await read('configs.app.ini')).toBe(app)
 
-    await generateSteamSettings(400, root, products, session)
+    await generateSteamSettings(400, root, products, session, emptyAchievements)
     expect(await read('steam_appid.txt')).toBe('400\n')
     expect((await readdir(steamSettingsDirectory)).sort()).toEqual([
       'configs.app.ini',
@@ -128,6 +138,162 @@ test('generates published metadata and preserves the previous output for an unkn
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('refreshes achievements and their icons as a group and keeps previous files on failure', async () => {
+  const appId = 620
+  const product: ProductInfo = {
+    appId,
+    appinfo: {
+      appid: `${appId}`,
+      common: { name: 'Test game', type: 'Game', gameid: `${appId}` },
+    },
+    changenumber: 1,
+    missingToken: false,
+  }
+  const products = {
+    getProductInfo: async () => product,
+    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+  }
+  const session = {
+    getClient: async () => {
+      throw new Error('No controller mapping')
+    },
+  }
+  const icon = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0BsAAAAASUVORK5CYII=',
+    'base64',
+  )
+  const achievement = {
+    api_name: 'ACH.TEST',
+    name: 'Test achievement',
+    description: 'Finish the test',
+    hidden: true,
+    icon_achieved: 'color.png',
+    icon_unachieved: 'gray.png',
+  }
+  let servePage = true
+  let serveRates = true
+  let brokenIcon = false
+  let unlockedIcon = 'color.png'
+  const fetcher: Fetcher = async (input) => {
+    const url = new URL(String(input))
+    switch (url.hostname) {
+      case 'steamcommunity.com':
+        return servePage
+          ? achievementPage(appId, [
+              [{ ...achievement, icon_achieved: unlockedIcon }],
+            ])
+          : new Response('', { status: 503 })
+      case 'api.steampowered.com':
+        return serveRates
+          ? Response.json({
+              achievementpercentages: {
+                achievements: [
+                  { name: 'OTHER', percent: 40 },
+                  { name: 'ACH.TEST', percent: '0.0' },
+                ],
+              },
+            })
+          : new Response('', { status: 503 })
+      default:
+        return new Response(
+          brokenIcon && url.pathname.endsWith('/gray.png')
+            ? 'not an image'
+            : icon,
+        )
+    }
+  }
+
+  const root = await mkdtemp(join(tmpdir(), 'kalamata-steam-achievements-'))
+  try {
+    const generate = () =>
+      generateSteamSettings(appId, root, products, session, fetcher)
+    const { steamSettingsDirectory: settings } = await generate()
+    const manifest = join(settings, 'achievements.json')
+    const first = await readFile(manifest, 'utf8')
+    const [entry] = JSON.parse(first)
+    expect(entry).toEqual({
+      name: 'ACH.TEST',
+      displayName: 'Test achievement',
+      description: 'Finish the test',
+      hidden: '1',
+      icon: 'img/kalamata-achievements/color.png',
+      icon_gray: 'img/kalamata-achievements/gray.png',
+      unlock_percentage: 0,
+    })
+    expect(await readFile(join(settings, entry.icon))).toEqual(icon)
+    expect(await readFile(join(settings, entry.icon_gray))).toEqual(icon)
+    await writeFile(join(settings, 'leaderboards.txt'), 'custom=1=1\n')
+    await mkdir(join(settings, 'controller', 'glyphs'), { recursive: true })
+    await writeFile(join(settings, 'controller', 'glyphs', 'button.png'), icon)
+
+    servePage = false
+    const unavailable = await generate()
+    expect(unavailable.warnings).toContainEqual(
+      expect.stringContaining('Achievement files unavailable'),
+    )
+    expect(await readFile(manifest, 'utf8')).toBe(first)
+
+    servePage = true
+    brokenIcon = true
+    unlockedIcon = 'new.png'
+    const incomplete = await generate()
+    expect(incomplete.warnings).toContainEqual(
+      expect.stringContaining('gray.png'),
+    )
+    expect(await readFile(manifest, 'utf8')).toBe(first)
+    expect(await readFile(join(settings, entry.icon_gray))).toEqual(icon)
+    expect(
+      await readdir(join(settings, 'img', 'kalamata-achievements')),
+    ).not.toContain('new.png')
+
+    brokenIcon = false
+    serveRates = false
+    const refreshed = await generate()
+    expect(refreshed.warnings).toContainEqual(
+      expect.stringContaining('unlock rates unavailable'),
+    )
+    const [updated] = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(updated).not.toHaveProperty('unlock_percentage')
+    expect(await readFile(join(settings, updated.icon))).toEqual(icon)
+    expect(
+      await readdir(join(settings, 'img', 'kalamata-achievements')),
+    ).not.toContain('color.png')
+    expect(await readFile(join(settings, 'leaderboards.txt'), 'utf8')).toBe(
+      'custom=1=1\n',
+    )
+    expect(
+      await readFile(join(settings, 'controller', 'glyphs', 'button.png')),
+    ).toEqual(icon)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+const emptyAchievements: Fetcher = async (input) => {
+  const appId = Number(new URL(String(input)).pathname.split('/').at(-1))
+  return achievementPage(appId, [])
+}
+
+function achievementPage(appId: number, groups: object[][]): Response {
+  const queryData = JSON.stringify({
+    queries: [
+      {
+        queryKey: ['achievements', appId, 'schema_v2'],
+        state: {
+          data: {
+            appid: appId,
+            groups: groups.map((achievements) => ({ achievements })),
+          },
+        },
+      },
+    ],
+  })
+  const state = JSON.stringify({ renderContext: { queryData } })
+  return new Response(
+    `<script id="valve-ssr-data" type="application/json">${state}</script>`,
+  )
+}
 
 test('converts only supported active Xbox bindings, including repeated keys', () => {
   const vdf = `// Controller fixture

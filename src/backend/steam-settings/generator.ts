@@ -1,4 +1,5 @@
 import {
+  cp,
   lstat,
   mkdir,
   readFile,
@@ -7,10 +8,16 @@ import {
   rmdir,
   writeFile,
 } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { steamIdSchema } from '../../types/schemas.ts'
+import { type Fetcher, networkFetch } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
 import type { SteamSession } from '../steam/steam-session.ts'
+import {
+  type AchievementFiles,
+  achievementImagesPath,
+  loadAchievementSettings,
+} from './achievement-metadata.ts'
 import {
   branches,
   depotIds,
@@ -46,13 +53,15 @@ export async function generateSteamSettings(
   outputParent: string,
   products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>,
   session: Pick<SteamSession, 'getClient'>,
+  fetcher: Fetcher = networkFetch,
 ) {
   const appId = steamIdSchema.parse(appIdInput)
   const product = await products.getProductInfo(appId)
   const metadata = parseAppMetadata(product)
-  const [dlc, controller] = await Promise.all([
+  const [dlc, controller, achievements] = await Promise.all([
     products.getListedDlcInfo(product, linkedDlcAppIds(metadata, appId)),
     loadControllerSettings(metadata, session),
+    loadAchievementSettings(appId, fetcher),
   ])
   const languages = supportedLanguages(metadata)
   const appDepots = depotIds([product, ...dlc.dlcProducts])
@@ -105,8 +114,12 @@ saves_folder_name=GSE Saves
     files,
     required,
     controller.actionSets,
+    achievements.files,
   )
-  return { steamSettingsDirectory, warnings: controller.warnings }
+  return {
+    steamSettingsDirectory,
+    warnings: [...controller.warnings, ...achievements.warnings],
+  }
 }
 
 async function publishSettings(
@@ -114,6 +127,7 @@ async function publishSettings(
   files: ReadonlyMap<string, string>,
   required: ReadonlyMap<string, string>,
   actionSets: ReadonlyMap<string, string>,
+  achievements: AchievementFiles | undefined,
 ) {
   const parent = resolve(outputParent)
   await mkdir(parent, { recursive: true })
@@ -134,6 +148,13 @@ async function publishSettings(
       for (const [path, content] of actionSets)
         await writeFile(join(directory, path), content, { flag: 'wx' })
     }
+    if (achievements) await writeAchievements(next, achievements)
+    await preserveUnreplacedFiles(
+      steamSettingsDirectory,
+      next,
+      required,
+      !!achievements,
+    )
     for (const [path, expected] of required) {
       if ((await readFile(join(next, path), 'utf8')) !== expected)
         throw new Error(`Staged steam_settings has invalid ${path}`)
@@ -146,6 +167,56 @@ async function publishSettings(
     if (!(await lstat(previous, { throwIfNoEntry: false }))) await rmdir(stage)
   }
   return steamSettingsDirectory
+}
+
+async function writeAchievements(
+  next: string,
+  { images, json }: AchievementFiles,
+) {
+  if (images.size) {
+    const directory = join(next, achievementImagesPath)
+    await mkdir(directory, { recursive: true })
+    for (const [filename, content] of images)
+      await writeFile(join(directory, filename), content, { flag: 'wx' })
+  }
+  await writeFile(join(next, 'achievements.json'), json, { flag: 'wx' })
+}
+
+async function preserveUnreplacedFiles(
+  existing: string,
+  next: string,
+  required: ReadonlyMap<string, string>,
+  replaceAchievements: boolean,
+) {
+  if (!(await lstat(existing, { throwIfNoEntry: false }))?.isDirectory()) return
+  const appIdPath = join(existing, 'steam_appid.txt')
+  if (!(await lstat(appIdPath, { throwIfNoEntry: false }))?.isFile()) return
+  if (
+    (await readFile(appIdPath, 'utf8')).trim() !==
+    required.get('steam_appid.txt')?.trim()
+  )
+    return
+
+  // Regenerate owned files; retain manual overrides and unavailable achievement groups.
+  const regenerated = new Set([
+    ...required.keys(),
+    'branches.json',
+    'depots.txt',
+    'supported_languages.txt',
+  ])
+  if (replaceAchievements) {
+    regenerated.add('achievements.json')
+    regenerated.add(achievementImagesPath)
+  }
+  await cp(existing, next, {
+    recursive: true,
+    verbatimSymlinks: true,
+    force: false,
+    filter: (source) => {
+      const path = relative(existing, source).split(sep).join('/').toLowerCase()
+      return !regenerated.has(path) && !/^controller\/[^/]+\.txt$/u.test(path)
+    },
+  })
 }
 
 async function replaceDirectory(
