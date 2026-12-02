@@ -6,33 +6,35 @@ format reference is the `steam_settings.EXAMPLE` directory distributed with
 The standalone generator uses Kalamata's anonymous Steam session and public
 endpoints without reading a local Steam installation.
 
+## Generate settings
+
+Install GBE Fork from **Settings → ColdClient dependencies** in the Windows
+build. Under **Settings → Steam settings**, enter an AppID and choose a folder.
+Kalamata writes `<folder>/<AppID>/steam_settings`. Sign in to Steam in that
+panel to also fetch typed stats, progress rules, and translated achievement text.
+
+For anonymous generation from the terminal:
+
+```sh
+bun run steam-settings 981750 ./generated/981750 "/path/to/Kalamata/user-data"
+```
+
+Use **Open user data folder** in Settings to find the app channel's user-data
+directory. The CLI writes `steam_settings` directly inside the output directory
+you pass to it.
+
 ## Base files and optional metadata
 
 - **`steam_appid.txt`:** Decimal AppID on one line. An unknown or inaccessible
   AppID is an error.
-- **`configs.app.ini`:** Public branch defaults; explicit DLC IDs and available
-  names under `[app::dlcs]`, with `unlock_all=0`. Resolve missing product-info
-  names through the Steam Store and use `Unknown Steam app <AppID>` when
-  neither source has a name. Includes Steam Input type and enablement and
-  Steam Cloud directories. Apply UFS platform filters, root overrides, and path
-  transformations. Use VS26 root and account placeholders, with
-  `create_default_dir=0` and `create_specific_dirs=0`.
-- **INI baseline:** All four INIs use the examples from the active GBE Fork
-  release in Kalamata's user-data cache. Download GBE Fork in **Settings →
-  ColdClient dependencies** before generating. Generation comments out sample
-  IDs and paths and injects DLC, controller settings, Steam Cloud paths, and the
-  app's preferred language. It applies the GSE preset's account and runtime
-  defaults, including its fixed emulator SteamID, avatar, and connectivity
-  settings.
 - **Assets:** Copy the installed release's account avatars, controller glyphs,
   Roboto font, and overlay sounds to the same paths used by GSE Tools, including
   the font and sound license files. Regeneration fills in missing assets and
-  preserves existing replacements. The experimental overlay stays disabled.
+  preserves existing replacements.
 - **`supported_languages.txt`, `depots.txt`:** One deduplicated Steam language
   token or numeric depot ID per line. Use Kalamata's recorded installed depots in
   mount order when available; otherwise use the base app's depot list without
-  adding depots from separate DLC apps. On a partial DLC refresh, reuse existing
-  names for DLC that Steam still lists but cannot resolve.
+  adding depots from separate DLC apps. GBE reports these IDs as installed.
 - **`branches.json`:** Array of branch objects: `name` and, where available,
   `description`, `protected`, `build_id`, and `time_updated`. Put `public` first
   when present.
@@ -49,6 +51,51 @@ Omit optional files or fields when there is no reliable source. Other VS26
 inputs, such as `leaderboards.txt` and mod definitions, are title-specific
 configuration rather than required output for every AppID.
 
+## INI settings and GBE defaults
+
+The generator starts from the four INI examples in the active GBE Fork
+release. The GBE values below refer to the [VS26 reference][vs26]. A runtime
+default is what GBE uses when no setting is supplied; some examples set a
+different value.
+
+| File               | Section and key                                                        | Kalamata value                                                                        | GBE baseline                                                                          |
+| ------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `configs.main.ini` | `[main::general] enable_account_avatar`                                | `1`                                                                                   | `0`                                                                                   |
+|                    | `[main::general] crash_printer_location`                               | `./EMU_CRASHES.txt`                                                                   | Empty at runtime; example shows a sample path                                         |
+|                    | `[main::connectivity] disable_lan_only`                                | `1`                                                                                   | `0`; only used by experimental Windows builds                                         |
+|                    | `[main::misc] disable_steamoverlaygameid_env_var`                      | `1`                                                                                   | `0`                                                                                   |
+|                    | `[main::misc] free_weekend`                                            | `1`                                                                                   | `0`                                                                                   |
+|                    | `[main::misc] steam_game_stats_reports_dir`                            | Empty                                                                                 | Empty at runtime; example shows a sample path                                         |
+| `configs.user.ini` | `[user::general] account_name`                                         | `gse_user`                                                                            | `gse orca`                                                                            |
+|                    | `[user::general] account_steamid`                                      | `76561197960287930`                                                                   | Same as the example; GBE generates and saves a global ID if no valid ID is configured |
+|                    | `[user::general] language`                                             | English if supported, otherwise the first listed language; English if none are listed | `english`                                                                             |
+|                    | `[user::saves] local_save_path`                                        | Empty                                                                                 | Empty at runtime; example shows a sample path                                         |
+| `configs.app.ini`  | `[app::general] purchase_date`                                         | Empty                                                                                 | Absent from the example and unused by the VS26 settings parser                        |
+|                    | `[app::dlcs] unlock_all`                                               | `0`                                                                                   | Same as the example; runtime default is `1`                                           |
+|                    | `[app::dlcs]` numeric AppID entries                                    | Steam DLC IDs and names; comments out sample IDs                                      | Example contains sample DLC IDs                                                       |
+|                    | `[app::controller] steam_input`                                        | `1` when a compatible layout has action sets; otherwise `0` for a fresh export        | `0`                                                                                   |
+|                    | `[app::controller] type`                                               | `XBOX360` or `XBOXONE` from the layout                                                | `XBOX360`                                                                             |
+|                    | `[app::cloud_save::win]` and `[app::cloud_save::linux]` `dirN` entries | Steam save paths; comments out sample paths                                           | Example contains sample paths                                                         |
+|                    | `[app::paths]` numeric AppID entries                                   | Sample entries commented out; no install-path overrides generated                     | Example contains sample paths                                                         |
+
+For DLC names, the generator falls back to the Steam Store, then any saved name
+for DLC Steam still lists, then `Unknown Steam app <AppID>`. If controller
+metadata is unavailable during a refresh, the previous settings and bindings
+are kept. The generated `account_name` and `account_steamid` are emulator
+settings, independent of the Steam sign-in used to fetch stats.
+
+Cloud-save paths use Steam's UFS platform filters, root overrides, and path
+transformations with VS26 root and account placeholders. The VS26 defaults
+for `branch_name=public`, `is_beta_branch=0`,
+`create_default_dir=0`, and `create_specific_dirs=0` are inherited. The last two
+flags only control whether GBE creates directories on startup; they do not
+enable or disable Steam Cloud sync.
+
+`configs.overlay.ini` is copied unchanged. Its VS26 example keeps the
+experimental overlay off and sets `Font_Override=Roboto-Medium.ttf` and
+`Font_Size=20.0`; GBE's documented runtime defaults for those font settings are
+no override and `16.0`.
+
 ## Achievements
 
 `achievements.json` is an array of entries. Each entry's `name` is its exact
@@ -61,11 +108,13 @@ reject duplicate identifiers.
   and use the fresh English Community text when available. VS26
   falls back to English, then another available language,
   then the `token` value.
-- `hidden` is `0` or `1`; VS26 also accepts `"0"` and `"1"`.
+- `hidden` is written as `"0"` or `"1"`; VS26 also accepts numbers.
 - `icon` and `icon_gray` point to unlocked and locked PNG/JPEG files relative to
-  `steam_settings`. `icongray` is a legacy alias. Deduplicate downloads and use
-  the bundled unlocked and locked placeholders when Steam omits an icon or
-  returns HTTP 404 or 410 for it. Keep prior files on transient refresh errors.
+  `steam_settings`, directly under `img/`. `icongray` is a legacy alias.
+  Deduplicate downloads and use the bundled unlocked and locked placeholders
+  when Steam omits an icon or returns HTTP 404 or 410 for it. Keep prior files
+  on transient refresh errors. A successful refresh replaces the old
+  `img/kalamata-achievements/` directory and keeps unrelated images.
 - `unlock_percentage` is an optional number from 0 to 100. Join
   `GetGlobalAchievementPercentagesForApp/v2` by achievement API name, or use the
   Community page's embedded `globalpercentages` joined by `internal_key`.
@@ -120,16 +169,22 @@ and [Achievements' Community parser][community] for reference.
 
 ## Publication and validation
 
-Generate in a staging directory and validate the base files and referenced
-assets before publishing. Serialize writes to the same output and recover an
-interrupted publication before fetching fresh metadata. On same-AppID
-regeneration, retain unmanaged files and custom or edited controller bindings.
+Build the new settings in a staging directory next to the destination and
+validate downloaded achievement images before publishing. A per-output lock
+at `installations/<output-path-hash>/steam-settings.lock` in Kalamata's user
+data serializes writes. Desktop and CLI runs targeting the same output must
+use the same user-data directory. A retry recovers an interrupted publication
+before fetching fresh metadata. On same-AppID regeneration, retain unmanaged
+files and custom or edited controller bindings.
+Kalamata only replaces a nonempty `steam_settings` directory when its
+`steam_appid.txt` matches the requested AppID.
 If an older interrupted run left a staging directory without an ownership
 marker, generation leaves it untouched and reports its location.
 Keep existing optional data on a failed refresh, including richer achievement
-fields when their source is unavailable. Remove stale generated achievement
-files only on confirmed absence; a Community page can return HTTP 200 with an
-empty list even for a nonexistent AppID.
+fields when their source is unavailable. A successful achievement refresh
+replaces the catalog and its managed images. A confirmed empty schema removes
+them; base product info must succeed first, since a Community page can return
+HTTP 200 with an empty list even for a nonexistent AppID.
 
 Use Crystar (`981750`) for the VS26 controller examples, Portal (`400`) for a
 stat-linked achievement, Portal 2 (`620`) for typed defaults and localization,
