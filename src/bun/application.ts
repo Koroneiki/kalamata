@@ -4,8 +4,14 @@ import Electrobun, {
   Updater,
   Utils,
 } from 'electrobun/main'
+import { join } from 'node:path'
 
 import { SteamService } from '../backend/index.ts'
+import {
+  SteamStatsAccount,
+  steamStatsTokenStore,
+} from '../backend/steam/steam-stats-account.ts'
+import { fetchSignedInStatsSchema } from '../backend/steam/stats-schema.ts'
 import { AppService } from '../backend/apps/app-service.ts'
 import { BuildHistoryService } from '../backend/apps/build-history/service.ts'
 import { readBuildHistorySelection } from './import-build-history.ts'
@@ -65,6 +71,9 @@ async function getMainViewUrl(): Promise<string> {
 }
 
 const database = await openKalamataDatabase(Utils.paths.userData)
+const steamStatsAccount = new SteamStatsAccount(
+  steamStatsTokenStore((await Updater.getLocalInfo()).channel),
+)
 let rpcReady = false
 const downloadHistory = new DownloadHistory(
   Utils.paths.userData,
@@ -323,6 +332,47 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         if (!Utils.openExternal(url))
           throw new Error('The external link could not be opened')
       },
+      getSteamStatsSignIn() {
+        return steamStatsAccount.status()
+      },
+      startSteamStatsSignIn({ accountName, password }) {
+        if (shutdownStarted) throw new Error('Application is shutting down')
+        return steamStatsAccount.start(accountName, password)
+      },
+      submitSteamStatsGuardCode({ code }) {
+        return steamStatsAccount.submitCode(code)
+      },
+      cancelSteamStatsSignIn() {
+        steamStatsAccount.cancel()
+      },
+      signOutSteamStats() {
+        return steamStatsAccount.signOut()
+      },
+      async generateSteamSettings({ appId }) {
+        if (shutdownStarted) throw new Error('Application is shutting down')
+        const [directory] = await Utils.openFileDialog({
+          startingFolder: '',
+          allowedFileTypes: '*',
+          canChooseFiles: false,
+          canChooseDirectory: true,
+          allowsMultipleSelection: false,
+        })
+        if (!directory || shutdownStarted) return null
+        return steam.generateSettings(
+          appId,
+          join(directory, String(appId)),
+          async (id) => {
+            const account = await steamStatsAccount.session()
+            if (account) {
+              return fetchSignedInStatsSchema(
+                id,
+                account.refreshToken,
+                account.signal,
+              )
+            }
+          },
+        )
+      },
       getColdClientDependencies() {
         return coldClientDependencies.getStatus()
       },
@@ -529,6 +579,7 @@ function shutdownApplicationServices(): Promise<void> {
         coldClientDependencies.shutdown(),
         steam.shutdownManifestAcquisitions(),
         steam.shutdownDepotKeyAcquisitions(),
+        steamStatsAccount.shutdown(),
       ])
       const failures = results
         .filter((result) => result.status === 'rejected')

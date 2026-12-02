@@ -288,6 +288,189 @@ test('refreshes achievements and their icons as a group and keeps previous files
   }
 })
 
+test('generates typed stats and progress, retaining both across a failed schema refresh', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-stats-'))
+  const appId = 620
+  const products = {
+    getProductInfo: async (): Promise<ProductInfo> => ({
+      appId,
+      appinfo: {
+        appid: `${appId}`,
+        common: { name: 'Test game', type: 'Game', gameid: `${appId}` },
+      },
+      changenumber: 1,
+      missingToken: false,
+    }),
+    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+  }
+  const session = {
+    getClient: async (): Promise<never> => {
+      throw new Error('No controller mapping')
+    },
+  }
+  const requestedNames: string[] = []
+  let totalsAvailable = true
+  let title = 'Original title'
+  const fetcher: Fetcher = async (input) => {
+    const url = new URL(String(input))
+    if (url.hostname === 'steamcommunity.com') {
+      return achievementPage(appId, [
+        [
+          {
+            api_name: 'ACH_MEASURE',
+            name: title,
+            hidden: false,
+          },
+        ],
+      ])
+    }
+    if (url.pathname.includes('GetGlobalAchievementPercentagesForApp'))
+      return Response.json({ achievementpercentages: { achievements: [] } })
+    for (const [key, name] of url.searchParams) {
+      if (key.startsWith('name[')) requestedNames.push(name)
+    }
+    if (!totalsAvailable) return new Response(null, { status: 503 })
+    return Response.json({
+      response: {
+        result: 1,
+        globalstats: {
+          'Exact.Stat_INT': { total: '9007199254740993' },
+          'local.float': { total: '123.0' },
+        },
+      },
+    })
+  }
+  let schema: Buffer | undefined
+  let schemaFailed = false
+  const generate = () =>
+    generateSteamSettings(appId, root, products, session, fetcher, async () => {
+      if (schemaFailed) throw new Error('Steam session expired')
+      return schema
+    })
+  // Binary KeyValues: 0 starts an object, 1 starts a string, and 8 closes an object.
+  const node = (key: string, ...entries: Buffer[]): Buffer =>
+    Buffer.concat([Buffer.from(`\0${key}\0`), ...entries, Buffer.of(8)])
+  const field = (key: string, value: string) =>
+    Buffer.from(`\x01${key}\0${value}\0`)
+  const stat = (
+    id: number,
+    fields: Record<string, string>,
+    ...children: Buffer[]
+  ) =>
+    node(
+      String(id),
+      ...Object.entries(fields).map(([key, value]) => field(key, value)),
+      ...children,
+    )
+  const stats = node(
+    'stats',
+    stat(0, {
+      name: 'Exact.Stat_INT',
+      type: '1',
+      Default: '-17',
+      aggregated: '1',
+    }),
+    stat(1, { name: 'local.float', type: 'FLOAT', default: '2.50' }),
+    stat(2, { name: 'TestState_AVGRATE', type: '3' }),
+    stat(
+      3,
+      { type: 'ACHIEVEMENTS' },
+      node(
+        'bits',
+        node(
+          '0',
+          field('name', 'ACH_MEASURE'),
+          node(
+            'progress',
+            field('min_val', '0'),
+            field('max_val', '42'),
+            node(
+              'value',
+              field('operation', 'statvalue'),
+              field('operand1', 'Exact.Stat_INT'),
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+  const validSchema = Buffer.concat([node(String(appId), stats), Buffer.of(8)])
+
+  try {
+    const { steamSettingsDirectory } = await generateSteamSettings(
+      appId,
+      root,
+      products,
+      session,
+      fetcher,
+    )
+    const output = join(steamSettingsDirectory, 'stats.json')
+    expect(await readdir(steamSettingsDirectory)).not.toContain('stats.json')
+    await writeFile(output, '[]')
+    schema = validSchema
+    await generate()
+    const typed = await readFile(output, 'utf8')
+    expect(JSON.parse(typed)).toEqual([
+      {
+        name: 'Exact.Stat_INT',
+        type: 'int',
+        default: '-17',
+        global: '9007199254740993',
+      },
+      { name: 'local.float', type: 'float', default: '2.50', global: '0' },
+      { name: 'TestState_AVGRATE', type: 'avgrate', default: '0', global: '0' },
+    ])
+    expect(requestedNames).toEqual(['Exact.Stat_INT'])
+    const readAchievements = async () =>
+      JSON.parse(
+        await readFile(
+          join(steamSettingsDirectory, 'achievements.json'),
+          'utf8',
+        ),
+      )
+    const progress = {
+      min_val: '0',
+      max_val: '42',
+      value: { operation: 'statvalue', operand1: 'Exact.Stat_INT' },
+    }
+    expect(await readAchievements()).toMatchObject([
+      { name: 'ACH_MEASURE', progress },
+    ])
+
+    schemaFailed = true
+    title = 'Updated public title'
+    expect((await generate()).stats).toBe('retained')
+    expect(await readFile(output, 'utf8')).toBe(typed)
+    expect(await readAchievements()).toMatchObject([
+      { displayName: title, progress },
+    ])
+
+    schemaFailed = false
+    schema = undefined
+    await generate()
+    expect(await readFile(output, 'utf8')).toBe(typed)
+    schema = Buffer.concat([node('400', stats), Buffer.of(8)])
+    const mismatched = await generate()
+    expect(mismatched.warnings.join('\n')).toContain('does not match AppID 620')
+    expect(await readFile(output, 'utf8')).toBe(typed)
+    schema = Buffer.from('\x01620')
+    await generate()
+    expect(await readFile(output, 'utf8')).toBe(typed)
+
+    schema = validSchema
+    totalsAvailable = false
+    const withoutTotals = await generate()
+    expect(withoutTotals.warnings).toContain(
+      'Steam global stat totals unavailable.',
+    )
+    expect(JSON.parse(await readFile(output, 'utf8'))).toEqual(
+      JSON.parse(typed).map((stat: object) => ({ ...stat, global: '0' })),
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('recovers interrupted settings before fetching and excludes a concurrent run', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-recovery-'))
   const appId = 620

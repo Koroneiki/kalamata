@@ -13,6 +13,17 @@ macOS and Windows. Look up a game by its Steam App ID, choose the depots
 
 ## Standalone Steam settings generator
 
+In Kalamata, open **Settings → Steam settings**. Sign in to Steam to include
+typed stats and achievement progress. Enter a Steam Guard code or approve the
+sign-in in the Steam mobile app. Kalamata saves the refresh token in your OS
+credential store and reuses it on later generations.
+
+Enter an AppID and choose a folder. Kalamata writes
+`<folder>/<AppID>/steam_settings`. You can also generate public metadata without
+signing in.
+
+For anonymous generation from the terminal:
+
 ```sh
 bun run steam-settings 981750 ./generated/981750
 ```
@@ -22,6 +33,10 @@ public Steam metadata, supported Xbox 360/One Steam Input bindings, and public
 achievements with icons and global unlock rates where available. It needs no
 game installation, Steam credentials, or API key. Cloud directory metadata is
 written with automatic directory creation disabled.
+
+The generator does not read a local Steam installation. If the full stats schema
+is unavailable, either entry point keeps existing stats and progress rules for
+the same AppID.
 
 Use a dedicated output directory per AppID. Regenerating the same AppID keeps
 files the generator doesn't manage, including custom or edited controller

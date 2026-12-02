@@ -28,6 +28,7 @@ import {
   updateColdClientDependencies,
 } from '@/api/cold-client'
 import SettingsCheckboxRow from '@/components/forms/SettingsCheckboxRow.vue'
+import SteamSettingsPanel from '@/components/forms/SteamSettingsPanel.vue'
 import ChangelogButton from '@/components/shared/ChangelogButton.vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -497,6 +498,8 @@ async function checkApplicationUpdateAgain() {
         @update:model-value="setHideUnavailableDepots"
       />
     </section>
+
+    <SteamSettingsPanel />
 
     <section
       class="border-border bg-card mt-6 overflow-hidden rounded-xl border"

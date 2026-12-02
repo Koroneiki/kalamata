@@ -1,0 +1,283 @@
+<script setup lang="ts">
+import { useMutation, useQuery } from '@pinia/colada'
+import { useIntervalFn } from '@vueuse/core'
+import { computed, ref, watch } from 'vue'
+import {
+  cancelSteamStatsSignIn,
+  generateSteamSettings,
+  getSteamStatsSignIn,
+  signOutSteamStats,
+  startSteamStatsSignIn,
+  submitSteamStatsGuardCode,
+} from '@/api/steam-settings'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { steamIdStringSchema } from '@/types/schemas'
+
+const accountName = ref('')
+const password = ref('')
+const code = ref('')
+const appId = ref('')
+const {
+  data: signIn,
+  error: signInError,
+  refetch: refreshSignIn,
+} = useQuery({
+  key: ['steam-stats-sign-in'],
+  query: getSteamStatsSignIn,
+  staleTime: 0,
+})
+const phase = computed(() => signIn.value?.status)
+const changing = computed(
+  () =>
+    phase.value === 'starting' ||
+    phase.value === 'guard' ||
+    phase.value === 'saving',
+)
+// Steam mobile approval can finish without any further interaction in Kalamata.
+const poll = useIntervalFn(() => void refreshSignIn(), 1000, {
+  immediate: false,
+})
+watch(changing, (active) => (active ? poll.resume() : poll.pause()), {
+  immediate: true,
+})
+
+const actions = {
+  start: () => {
+    const credentials = {
+      accountName: accountName.value,
+      password: password.value,
+    }
+    password.value = ''
+    return startSteamStatsSignIn(credentials)
+  },
+  code: () => {
+    const value = code.value
+    code.value = ''
+    return submitSteamStatsGuardCode(value)
+  },
+  cancel: () => {
+    code.value = ''
+    return cancelSteamStatsSignIn()
+  },
+  signOut: signOutSteamStats,
+}
+const {
+  mutate: changeSignIn,
+  error: actionError,
+  isLoading: changingSignIn,
+} = useMutation({
+  // Keep the password and Steam Guard code out of the mutation cache.
+  mutation: (action: keyof typeof actions) => actions[action](),
+  onSettled: async () => {
+    await refreshSignIn()
+  },
+})
+const {
+  mutate: generate,
+  data: output,
+  error: generationError,
+  isLoading: generating,
+} = useMutation({ mutation: generateSteamSettings })
+const parsedAppId = computed(() =>
+  steamIdStringSchema.safeParse(appId.value.trim()),
+)
+const statsLabels = {
+  generated: 'Stats generated.',
+  retained: 'Existing stats kept.',
+  unavailable: 'No stats file was generated.',
+}
+</script>
+
+<template>
+  <section class="border-border bg-card mt-6 overflow-hidden rounded-xl border">
+    <div class="p-4 sm:p-5">
+      <h2 class="text-sm font-medium">Steam settings</h2>
+      <p class="text-muted-foreground mt-1 text-sm">
+        Sign in once to fetch typed stats and achievement progress. Public
+        metadata is available without signing in.
+      </p>
+    </div>
+    <div class="border-border border-t p-4 sm:p-5">
+      <form
+        v-if="signIn?.status === 'signed-out'"
+        class="space-y-3"
+        autocomplete="off"
+        @submit.prevent="changeSignIn('start')"
+      >
+        <div class="grid gap-3 sm:grid-cols-2">
+          <div class="space-y-1.5">
+            <Label for="steam-stats-account">Steam account name</Label>
+            <Input
+              id="steam-stats-account"
+              v-model="accountName"
+              required
+              autocapitalize="off"
+            />
+          </div>
+          <div class="space-y-1.5">
+            <Label for="steam-stats-password">Steam password</Label>
+            <Input
+              id="steam-stats-password"
+              v-model="password"
+              type="password"
+              required
+            />
+          </div>
+        </div>
+        <Button type="submit" variant="outline" :disabled="changingSignIn"
+          >Sign in to Steam</Button
+        >
+      </form>
+
+      <template v-else-if="signIn?.status === 'signed-in'">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="min-w-0 text-sm wrap-break-word">
+            Saved Steam sign-in: <strong>{{ signIn.accountName }}</strong>
+          </p>
+          <Button
+            variant="outline"
+            :disabled="changingSignIn"
+            @click="changeSignIn('signOut')"
+          >
+            Sign out
+          </Button>
+        </div>
+      </template>
+
+      <template v-else-if="changing">
+        <p
+          v-if="signIn?.status === 'guard' && signIn.approval"
+          class="text-sm"
+          role="status"
+        >
+          {{
+            signIn.approval === 'app'
+              ? 'Approve the sign-in in the Steam mobile app. Kalamata will continue automatically.'
+              : 'Approve the sign-in in the email from Steam. Kalamata will continue automatically.'
+          }}
+        </p>
+        <form
+          v-if="signIn?.status === 'guard' && signIn.code"
+          class="mt-3 space-y-2"
+          @submit.prevent="changeSignIn('code')"
+        >
+          <Label for="steam-stats-code">
+            {{
+              signIn.code === 'email'
+                ? 'Steam Guard code from email'
+                : 'Steam Guard code from the app'
+            }}
+          </Label>
+          <div class="flex flex-wrap gap-2">
+            <Input
+              id="steam-stats-code"
+              v-model="code"
+              class="max-w-40"
+              autocomplete="one-time-code"
+              required
+            />
+            <Button type="submit" variant="outline" :disabled="changingSignIn"
+              >Submit code</Button
+            >
+          </div>
+        </form>
+        <p
+          v-else-if="signIn?.status !== 'guard' || !signIn.approval"
+          class="text-sm"
+          role="status"
+        >
+          {{
+            signIn?.status === 'saving'
+              ? 'Saving Steam sign-in…'
+              : 'Waiting for Steam…'
+          }}
+        </p>
+        <Button
+          v-if="phase !== 'saving'"
+          class="mt-3"
+          variant="ghost"
+          :disabled="changingSignIn"
+          @click="changeSignIn('cancel')"
+        >
+          Cancel sign-in
+        </Button>
+      </template>
+
+      <Button v-else-if="signInError" variant="outline" @click="refreshSignIn()"
+        >Try again</Button
+      >
+      <p v-else class="text-muted-foreground text-sm" role="status">
+        Checking Steam sign-in…
+      </p>
+      <p
+        v-if="
+          signInError ||
+          actionError ||
+          (signIn && 'error' in signIn && signIn.error)
+        "
+        class="text-destructive mt-3 text-sm"
+        role="alert"
+      >
+        {{
+          signInError?.message ||
+          actionError?.message ||
+          (signIn && 'error' in signIn && signIn.error)
+        }}
+      </p>
+    </div>
+    <div class="border-border border-t p-4 sm:p-5">
+      <form
+        class="space-y-2"
+        @submit.prevent="parsedAppId.success && generate(parsedAppId.data)"
+      >
+        <Label for="steam-settings-appid">Steam AppID</Label>
+        <div class="flex flex-wrap gap-2">
+          <Input
+            id="steam-settings-appid"
+            v-model="appId"
+            class="max-w-40"
+            inputmode="numeric"
+            required
+          />
+          <Button
+            type="submit"
+            :disabled="!parsedAppId.success || generating || changing"
+          >
+            {{ generating ? 'Generating…' : 'Generate steam_settings…' }}
+          </Button>
+        </div>
+        <p class="text-muted-foreground text-xs">
+          Choose a folder. Kalamata writes to
+          <code>&lt;folder&gt;/&lt;AppID&gt;/steam_settings</code>.
+        </p>
+      </form>
+      <div
+        v-if="output && !generating && !generationError"
+        class="mt-3 space-y-1 text-sm"
+        role="status"
+      >
+        <p>{{ statsLabels[output.stats] }}</p>
+        <p class="text-muted-foreground wrap-break-word">
+          {{ output.steamSettingsDirectory }}
+        </p>
+        <ul
+          v-if="output.warnings.length"
+          class="text-muted-foreground list-disc space-y-1 pl-4"
+        >
+          <li v-for="warning in output.warnings" :key="warning">
+            {{ warning }}
+          </li>
+        </ul>
+      </div>
+      <p
+        v-if="generationError"
+        class="text-destructive mt-3 text-sm"
+        role="alert"
+      >
+        {{ generationError.message }}
+      </p>
+    </div>
+  </section>
+</template>

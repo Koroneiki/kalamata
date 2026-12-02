@@ -12,6 +12,7 @@ import { basename, isAbsolute, join, relative } from 'node:path'
 import { z } from 'zod'
 import type { ColdClientConfigurationWarning } from '../../types/cold-client.ts'
 import { steamIdSchema } from '../../types/schemas.ts'
+import { loadTopOwners, parseTopOwnerIds } from '../steam/top-owners.ts'
 import type { ArtifactDescriptor } from './dependency-schema.ts'
 
 interface GseDependencyProvider {
@@ -61,12 +62,6 @@ interface ChildEnvironment {
 }
 
 const filesystemErrorSchema = z.object({ code: z.string() }).loose()
-const topOwnersUrl = 'https://steamladder.com/ladder/games/'
-const topOwnersUserAgent =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ' +
-  'AppleWebKit/537.36 (KHTML, like Gecko) ' +
-  'Chrome/123.0.0.0 Safari/537.36'
-
 export interface GeneratedGseConfiguration {
   gseAssetId: number
   appDirectory: string
@@ -215,13 +210,7 @@ async function refreshTopOwners(
   const destination = join(workingDirectory, 'top_owners_ids.txt')
   const temporary = `${destination}.${randomUUID()}.tmp`
   try {
-    const ids = [
-      ...new Set(
-        [...(await load(signal)).matchAll(/\/profile\/(\d{17})\//g)].map(
-          (match) => match[1]!,
-        ),
-      ),
-    ].slice(0, 250)
+    const ids = parseTopOwnerIds(await load(signal))
     if (ids.length < 10) throw new Error('SteamLadder returned too few IDs')
     await writeFile(temporary, `${ids.join('\n')}\n`, { flag: 'wx' })
     await rename(temporary, destination)
@@ -231,41 +220,6 @@ async function refreshTopOwners(
   } finally {
     await rm(temporary, { force: true })
   }
-}
-
-async function loadTopOwners(signal: AbortSignal): Promise<string> {
-  const systemRoot = windowsEnvironmentValue('SystemRoot') ?? 'C:\\Windows'
-  const request = Bun.spawn({
-    cmd: [
-      join(systemRoot, 'System32', 'curl.exe'),
-      '--http1.1',
-      '--silent',
-      '--show-error',
-      '--fail',
-      '--location',
-      '--header',
-      'Accept-Encoding: identity',
-      '--header',
-      'Connection: close',
-      '--user-agent',
-      topOwnersUserAgent,
-      topOwnersUrl,
-    ],
-    signal,
-    timeout: 30_000,
-    windowsHide: true,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'ignore',
-  })
-  const [exitCode, html] = await Promise.all([
-    request.exited,
-    request.stdout.text(),
-  ])
-  signal.throwIfAborted()
-  if (exitCode !== 0)
-    throw new Error(`SteamLadder request exited with ${exitCode}`)
-  return html
 }
 
 export async function runVisibleWindowsProcess(

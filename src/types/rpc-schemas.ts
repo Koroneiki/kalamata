@@ -7,6 +7,7 @@ import {
 } from './schemas.ts'
 import { AVAILABLE_UPDATE_BATCH_SIZE } from './available-updates.ts'
 import { downloadHistorySchema } from './download-history.ts'
+import { steamStatsSignInSchema } from './steam-stats.ts'
 import {
   buildHistorySchema,
   historicalDepotsSchema,
@@ -513,6 +514,21 @@ const rpcRequestSchemas = {
   getHubcapUsage: emptySchema,
   openUserDataFolder: emptySchema,
   openExternalUrl: strict({ url: externalUrlSchema }),
+  getSteamStatsSignIn: emptySchema,
+  startSteamStatsSignIn: strict({
+    accountName: z.string().trim().min(1),
+    password: z.string().min(1),
+  }),
+  submitSteamStatsGuardCode: strict({
+    code: z
+      .string()
+      .trim()
+      .regex(/^[A-Z0-9]+$/iu)
+      .transform((code) => code.toUpperCase()),
+  }),
+  cancelSteamStatsSignIn: emptySchema,
+  signOutSteamStats: emptySchema,
+  generateSteamSettings: idRequestSchema,
   getColdClientDependencies: emptySchema,
   checkColdClientDependencyUpdates: emptySchema,
   removeColdClientDependency: strict({
@@ -609,6 +625,16 @@ export const rpcResponseSchemas = {
   getHubcapUsage: hubcapUsageResultSchema,
   openUserDataFolder: z.void(),
   openExternalUrl: z.void(),
+  getSteamStatsSignIn: steamStatsSignInSchema,
+  startSteamStatsSignIn: z.void(),
+  submitSteamStatsGuardCode: z.void(),
+  cancelSteamStatsSignIn: z.void(),
+  signOutSteamStats: z.void(),
+  generateSteamSettings: strict({
+    steamSettingsDirectory: z.string(),
+    stats: z.enum(['generated', 'retained', 'unavailable']),
+    warnings: z.array(z.string()),
+  }).nullable(),
   getColdClientDependencies: coldClientDependencyStatusSchema,
   checkColdClientDependencyUpdates: coldClientDependencyStatusSchema,
   removeColdClientDependency: coldClientDependencyStatusSchema,

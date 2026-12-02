@@ -1,12 +1,12 @@
 import { load } from 'cheerio/slim'
 import { z } from 'zod'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
+import { fetchSteamFile } from './steam-fetch.ts'
 
 export const achievementImagesPath = 'img/kalamata-achievements'
 
-// Match the GSE tools' Steam asset pool and Kalamata's ColdClient generator deadline.
+// Match the GSE tools' Steam asset pool.
 const iconDownloadConcurrency = 20
-const requestTimeoutMs = 30_000
 
 const iconName = z
   .string()
@@ -56,7 +56,15 @@ const globalPercentages = z.object({
 })
 
 export interface AchievementFiles {
-  json: string
+  entries: Array<{
+    name: string
+    displayName: string
+    description: string
+    hidden: '0' | '1'
+    icon?: string
+    icon_gray?: string
+    unlock_percentage?: number
+  }>
   images: ReadonlyMap<string, Uint8Array>
 }
 
@@ -71,16 +79,18 @@ export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
     if (!achievements.length) return { files: null, warnings }
     const images = await downloadAchievementImages(appId, achievements, fetcher)
     const percentages = await loadPercentages(appId, fetcher, warnings)
-    const entries = achievements.map((achievement) => ({
-      name: achievement.api_name,
-      displayName: achievement.name,
-      description: achievement.description,
-      hidden: achievement.hidden ? '1' : '0',
-      icon: imagePath(achievement.icon_achieved),
-      icon_gray: imagePath(achievement.icon_unachieved),
-      unlock_percentage: percentages.get(achievement.api_name),
-    }))
-    files = { json: `${JSON.stringify(entries, null, 2)}\n`, images }
+    const entries: AchievementFiles['entries'] = achievements.map(
+      (achievement) => ({
+        name: achievement.api_name,
+        displayName: achievement.name,
+        description: achievement.description,
+        hidden: achievement.hidden ? '1' : '0',
+        icon: imagePath(achievement.icon_achieved),
+        icon_gray: imagePath(achievement.icon_unachieved),
+        unlock_percentage: percentages.get(achievement.api_name),
+      }),
+    )
+    files = { entries, images }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     warnings.push(`Achievement files unavailable: ${reason}`)
@@ -182,20 +192,3 @@ async function downloadAchievementImages(
 
 const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 const jpegSignature = Buffer.from([255, 216, 255])
-
-async function fetchSteamFile(
-  fetcher: Fetcher,
-  url: string,
-  signal?: AbortSignal,
-) {
-  const deadline = AbortSignal.timeout(requestTimeoutMs)
-  const response = await fetcher(url, {
-    redirect: 'error',
-    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-  })
-  if (response.ok) return response
-  await response.body?.cancel()
-  throw new Error(
-    `Steam returned HTTP ${response.status} for ${new URL(url).pathname}`,
-  )
-}
