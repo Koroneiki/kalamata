@@ -369,12 +369,16 @@ const rpc = BrowserView.defineRPC<AppRpc>({
           ),
         )
         if (shutdownStarted) return null
+        const installedDepotIds = database
+          .getInstalls(appId)
+          .map(({ depotId }) => depotId)
         return steam.generateSettings(
           appId,
           join(directory, String(appId)),
           database.dataRoot,
           defaults,
           getSignedInSteamStats,
+          installedDepotIds,
         )
       },
       getColdClientDependencies() {

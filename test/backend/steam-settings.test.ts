@@ -10,7 +10,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 import type { Fetcher } from '../../src/backend/shared/network-diagnostics.ts'
 import { loadAchievementSettings } from '../../src/backend/steam-settings/achievement-metadata.ts'
 import { parseControllerVdf } from '../../src/backend/steam-settings/controller-vdf.ts'
@@ -250,7 +250,7 @@ test('generates published metadata and retains known DLC and inventory data on p
       'free_weekend=1',
     ])
       expect(main).toContain(`\n${setting}\n`)
-    expect(await read('depots.txt')).toBe('101\n102\n202\n')
+    expect(await read('depots.txt')).toBe('101\n102\n')
     expect(JSON.parse(await read('branches.json'))).toEqual([
       { name: 'public', build_id: 23, time_updated: 12345 },
       { name: 'beta', protected: true },
@@ -303,26 +303,34 @@ test('generates published metadata and retains known DLC and inventory data on p
     apps.set(300, { common: { name: 'Updated add-on' }, depots: { 301: {} } })
     products.clear(200)
     products.clear(300)
+    // Older exports pulled in every listed DLC even when it wasn't installed.
+    await writeFile(
+      join(steamSettingsDirectory, 'depots.txt'),
+      '101\n102\n202\n',
+    )
     await generateSteamSettings(100, root, options)
     expect(await read('configs.app.ini')).toContain(
       "200='First add-on'\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Updated add-on",
     )
     expect(await read('default_items.json')).toBe(customizedInventory)
-    expect(await read('depots.txt')).toBe('101\n102\n202\n301\n')
+    expect(await read('depots.txt')).toBe('101\n102\n')
 
     dlcUnavailable = false
     storeUnavailable = false
     storeHasName = false
     apps.delete(200)
     apps.set(203, { common: {} })
-    const partial = await generateSteamSettings(100, root, options)
+    const partial = await generateSteamSettings(100, root, {
+      ...options,
+      installedDepotIds: [102, 101, 301],
+    })
     expect(partial.warnings).toContain(
       'Some Steam DLC metadata was unavailable during generation.',
     )
     expect(await read('configs.app.ini')).toContain(
       "200='First add-on'\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Updated add-on",
     )
-    expect(await read('depots.txt')).toBe('101\n102\n202\n301\n')
+    expect(await read('depots.txt')).toBe('102\n101\n301\n')
 
     storeHasName = true
     apps.set(100, { ...apps.get(100), extended: { listofdlc: '203' } })
@@ -337,7 +345,7 @@ test('generates published metadata and retains known DLC and inventory data on p
         '300=Updated add-on',
       ],
     )
-    expect(await read('depots.txt')).toBe('101\n102\n301\n')
+    expect(await read('depots.txt')).toBe('101\n102\n')
 
     catalogEmpty = true
     const emptyCatalog = await generateSteamSettings(
@@ -466,7 +474,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
   let embeddedRates: Record<string, number | string> | undefined = { '10': 12 }
   let includeMissingIcons = false
   let noAchievements = false
-  let brokenIcon = false
+  const iconResponses = new Map<string, () => Response>()
   let unlockedIcon = 'color.png'
   const fetcher: Fetcher = async (input) => {
     const url = new URL(String(input))
@@ -507,18 +515,17 @@ test('refreshes achievements and their icons as a group and keeps previous files
             })
           : new Response('', { status: 503 })
       default:
-        return new Response(
-          brokenIcon && url.pathname.endsWith('/gray.png')
-            ? icon.subarray(0, 8)
-            : icon,
+        return (
+          iconResponses.get(posix.basename(url.pathname))?.() ??
+          new Response(icon)
         )
     }
   }
 
   const root = await mkdtemp(join(tmpdir(), 'kalamata-steam-achievements-'))
   try {
-    const generate = () =>
-      generateSteamSettings(appId, root, {
+    const generate = (output = root) =>
+      generateSteamSettings(appId, output, {
         dataRoot: join(root, 'data'),
         defaults,
         products,
@@ -560,7 +567,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
     await writeFile(join(images, 'manual.png'), 'custom image')
 
     servePage = true
-    brokenIcon = true
+    iconResponses.set('gray.png', () => new Response(icon.subarray(0, 8)))
     unlockedIcon = 'new.png'
     const incomplete = await generate()
     expect(incomplete.warnings).toContainEqual(
@@ -571,7 +578,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
     expect(await readFile(join(settings, entry.icon_gray))).toEqual(icon)
     expect(await readdir(images)).not.toContain('new.png')
 
-    brokenIcon = false
+    iconResponses.delete('gray.png')
     serveRates = false
     embeddedRates = undefined
     const newIcon = join(images, 'new.png')
@@ -627,6 +634,48 @@ test('refreshes achievements and their icons as a group and keeps previous files
       { name: 'ACH.TEST', unlock_percentage: 0 },
       { name: 'ACH.NO_ICONS', unlock_percentage: 7.5 },
     ])
+
+    iconResponses.set('gray.png', () => new Response(null, { status: 404 }))
+    await generate()
+    const [partiallyMissing] = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(partiallyMissing).toMatchObject({
+      name: 'ACH.TEST',
+      icon: 'img/new.png',
+      icon_gray: missingIcons.icon_gray,
+      unlock_percentage: 0,
+    })
+    expect(await readFile(join(settings, partiallyMissing.icon))).toEqual(icon)
+    expect(await readFile(join(settings, partiallyMissing.icon_gray))).toEqual(
+      locked,
+    )
+    expect(await readdir(images)).not.toContain('gray.png')
+
+    iconResponses.set('new.png', () => new Response(null, { status: 410 }))
+    const fresh = await generate(join(root, 'missing-art'))
+    const freshJson = await readFile(
+      join(fresh.steamSettingsDirectory, 'achievements.json'),
+      'utf8',
+    )
+    expect(JSON.parse(freshJson)).toMatchObject([
+      {
+        name: 'ACH.TEST',
+        icon: missingIcons.icon,
+        icon_gray: missingIcons.icon_gray,
+      },
+      {
+        name: 'ACH.NO_ICONS',
+        icon: missingIcons.icon,
+        icon_gray: missingIcons.icon_gray,
+      },
+    ])
+    expect(
+      await readFile(join(fresh.steamSettingsDirectory, missingIcons.icon)),
+    ).toEqual(unlocked)
+    expect(
+      await readFile(
+        join(fresh.steamSettingsDirectory, missingIcons.icon_gray),
+      ),
+    ).toEqual(locked)
 
     noAchievements = true
     const emptied = await generate()

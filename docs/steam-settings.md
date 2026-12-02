@@ -29,9 +29,10 @@ endpoints without reading a local Steam installation.
   the font and sound license files. Regeneration fills in missing assets and
   preserves existing replacements. The experimental overlay stays disabled.
 - **`supported_languages.txt`, `depots.txt`:** One deduplicated Steam language
-  token or numeric depot ID per line. Include depots exposed for the app and its
-  listed DLC. On a partial DLC refresh, keep the same AppID's known depot IDs
-  and reuse existing names for DLC that Steam still lists but cannot resolve.
+  token or numeric depot ID per line. Use Kalamata's recorded installed depots in
+  mount order when available; otherwise use the base app's depot list without
+  adding depots from separate DLC apps. On a partial DLC refresh, reuse existing
+  names for DLC that Steam still lists but cannot resolve.
 - **`branches.json`:** Array of branch objects: `name` and, where available,
   `description`, `protected`, `build_id`, and `time_updated`. Put `public` first
   when present.
@@ -63,7 +64,8 @@ reject duplicate identifiers.
 - `hidden` is `0` or `1`; VS26 also accepts `"0"` and `"1"`.
 - `icon` and `icon_gray` point to unlocked and locked PNG/JPEG files relative to
   `steam_settings`. `icongray` is a legacy alias. Deduplicate downloads and use
-  the bundled unlocked and locked placeholders when Steam omits an icon.
+  the bundled unlocked and locked placeholders when Steam omits an icon or
+  returns HTTP 404 or 410 for it. Keep prior files on transient refresh errors.
 - `unlock_percentage` is an optional number from 0 to 100. Join
   `GetGlobalAchievementPercentagesForApp/v2` by achievement API name, or use the
   Community page's embedded `globalpercentages` joined by `internal_key`.

@@ -3,7 +3,7 @@ import { decode as decodeJpeg } from 'jpeg-js'
 import { PNG } from 'pngjs'
 import { z } from 'zod'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
-import { fetchSteamFile } from './steam-fetch.ts'
+import { fetchSteamFile, SteamFileHttpError } from './steam-fetch.ts'
 
 export const achievementImagesPath = 'img'
 
@@ -97,10 +97,14 @@ export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
     // An empty schema supersedes the prior files; only an unavailable one preserves them.
     if (!achievements.length) return { files: null, warnings }
     const refresh = new AbortController()
-    const [images, percentages] = await Promise.all([
+    const [{ images, missing }, percentages] = await Promise.all([
       downloadAchievementImages(appId, achievements, fetcher, refresh),
       loadPercentages(appId, fetcher, refresh.signal),
     ]).finally(() => refresh.abort())
+    if (missing)
+      warnings.push(
+        `Missing Steam achievement images replaced with placeholders: ${missing}.`,
+      )
     const entries: AchievementFiles['entries'] = achievements.map(
       (achievement) => ({
         name: achievement.api_name,
@@ -144,9 +148,11 @@ function imagePath(
   filename: string | undefined,
   fallback: keyof typeof defaultIcons,
 ) {
+  if (filename && images.has(filename))
+    return `${achievementImagesPath}/${filename}`
   // Steam icon names cannot begin with `~`, so the placeholders cannot collide.
-  const name = filename || `~default-${fallback}.png`
-  if (!filename) images.set(name, defaultIcons[fallback])
+  const name = `~default-${fallback}.png`
+  images.set(name, defaultIcons[fallback])
   return `${achievementImagesPath}/${name}`
 }
 
@@ -219,10 +225,20 @@ async function downloadAchievementImages(
     for (const filename of pending) {
       controller.signal.throwIfAborted()
       const url = `https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/${appId}/${filename}`
-      const response = await fetchSteamFile(fetcher, url, controller.signal)
-      const bytes = Buffer.from(await response.arrayBuffer())
-      validateIcon(filename, bytes)
-      images.set(filename, bytes)
+      try {
+        const response = await fetchSteamFile(fetcher, url, controller.signal)
+        const bytes = Buffer.from(await response.arrayBuffer())
+        validateIcon(filename, bytes)
+        images.set(filename, bytes)
+      } catch (error) {
+        // Missing art is permanent; a transient failure should keep the last good refresh.
+        if (
+          error instanceof SteamFileHttpError &&
+          (error.status === 404 || error.status === 410)
+        )
+          continue
+        throw error
+      }
     }
   }
   const downloads = Array.from(
@@ -231,7 +247,7 @@ async function downloadAchievementImages(
   )
   try {
     await Promise.all(downloads)
-    return images
+    return { images, missing: filenames.size - images.size }
   } catch (error) {
     controller.abort()
     await Promise.allSettled(downloads)

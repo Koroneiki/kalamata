@@ -39,9 +39,11 @@ where publicly available. It needs no game installation, Steam credentials, or
 API key. Cloud directory metadata is written with automatic directory creation
 disabled.
 
-The generator does not read a local Steam installation. If the full stats schema
-is unavailable, either entry point keeps existing stats, progress rules, and
-achievement translations for the same AppID.
+The generator does not read a local Steam installation. The desktop app uses
+Kalamata's installed depot list when available; otherwise it uses the base app's
+depot list, as the CLI does. If the full stats schema is unavailable, either
+entry point keeps existing stats, progress rules, and achievement translations
+for the same AppID.
 
 Use a dedicated output directory per AppID. Kalamata only replaces a nonempty
 `steam_settings` directory when its `steam_appid.txt` matches. Regenerating
@@ -54,7 +56,8 @@ the same output.
 
 Achievement images are stored directly in `steam_settings/img`. A successful
 refresh replaces the old `img/kalamata-achievements` layout and keeps unrelated
-images. If Steam's public achievement data or a referenced icon is unavailable,
-the previous achievement files are kept. A confirmed empty schema removes them.
+images. If Steam omits an icon or returns HTTP 404 or 410 for it, Kalamata keeps
+the achievement and supplies a placeholder. A failed refresh keeps previous
+achievement files; a confirmed empty schema removes them.
 Unlock rates are optional. When inventory definitions are available, Kalamata
 seeds one of each item unless a starting inventory file already exists.

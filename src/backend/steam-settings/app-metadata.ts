@@ -118,8 +118,6 @@ export function supportedLanguages(app: AppMetadata): string[] {
   return [...languages]
 }
 
-const depotMap = z.object({ depots })
-
 const branchMap = z.record(keys, branch).catch({})
 
 export function branches(app: AppMetadata) {
@@ -159,35 +157,22 @@ const dlcCommon = z.object({ common })
 type ListedDlcInfo = Awaited<ReturnType<ProductInfoService['getListedDlcInfo']>>
 
 export async function buildDlcSettings(
-  baseProduct: ProductInfo,
   dlc: ListedDlcInfo,
   existing: string | undefined,
   fetcher: Fetcher,
 ) {
-  const { listedDlcAppIds, dlcProducts, failedDlcAppIds } = dlc
+  const { listedDlcAppIds, failedDlcAppIds } = dlc
   const previous =
     existing && listedDlcAppIds.length
-      ? await readSavedDlcSettings(existing)
+      ? await readSavedDlcNames(existing)
       : undefined
   const { entries, namesUnavailable } = await buildDlcLabels(
     dlc,
-    previous?.names,
+    previous,
     fetcher,
   )
-  const depots = new Set(
-    [baseProduct, ...dlcProducts].flatMap(({ appinfo }) =>
-      parseSteamIds(
-        Object.keys(depotMap.parse(appinfo).depots).map((id) => id.trim()),
-      ),
-    ),
-  )
-  // depots.txt has no DLC ownership information. Keep its known depot IDs
-  // until Steam can resolve all listed DLC and we can rebuild it completely.
-  if (previous && failedDlcAppIds.length)
-    for (const id of previous.depots) depots.add(id)
   return {
     entries,
-    depots: [...depots].sort((left, right) => left - right),
     warnings:
       failedDlcAppIds.length || namesUnavailable
         ? ['Some Steam DLC metadata was unavailable during generation.']
@@ -232,11 +217,8 @@ function dlcLabel(name: string) {
   return line.includes('"') ? `'${line.replaceAll('"', '')}'` : line
 }
 
-async function readSavedDlcSettings(existing: string) {
-  const [ini, depots] = await Promise.all([
-    readSavedSettingsFile(existing, 'configs.app.ini'),
-    readSavedSettingsFile(existing, 'depots.txt'),
-  ])
+async function readSavedDlcNames(existing: string) {
+  const ini = await readSavedSettingsFile(existing, 'configs.app.ini')
   const names = new Map<number, string>()
   for (const line of savedIniSection(ini ?? '', 'app::dlcs')?.slice(1) ?? []) {
     const [key, ...value] = line.split('=')
@@ -245,10 +227,5 @@ async function readSavedDlcSettings(existing: string) {
     if (id.success)
       names.set(id.data, value.join('=').trim().replaceAll('\0', ' '))
   }
-  return {
-    names,
-    depots: parseSteamIds(
-      (depots ?? '').split(/\r?\n/u).map((id) => id.trim()),
-    ),
-  }
+  return names
 }

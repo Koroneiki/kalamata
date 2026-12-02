@@ -12,6 +12,7 @@ import { steamIdSchema } from '../../types/schemas.ts'
 import { type Fetcher, networkFetch } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
 import type { SteamSession } from '../steam/steam-session.ts'
+import { parseSteamIds } from '../steam/steam-ids.ts'
 import {
   type AchievementFiles,
   achievementImagesPath,
@@ -53,6 +54,7 @@ interface SteamSettingsOptions {
   session: Pick<SteamSession, 'getClient'>
   fetcher?: Fetcher
   readStatsSchema?: StatsSchemaSource
+  installedDepotIds?: readonly number[]
 }
 
 export async function generateSteamSettings(
@@ -79,6 +81,7 @@ async function generateStagedSettings(
     session,
     fetcher = networkFetch,
     readStatsSchema,
+    installedDepotIds,
   }: SteamSettingsOptions,
 ) {
   const existing = await existingSettingsForApp(steamSettingsDirectory, appId)
@@ -88,13 +91,13 @@ async function generateStagedSettings(
     await Promise.all([
       products
         .getListedDlcInfo(product, linkedDlcAppIds(metadata, appId))
-        .then((dlc) => buildDlcSettings(product, dlc, existing, fetcher)),
+        .then((dlc) => buildDlcSettings(dlc, existing, fetcher)),
       loadControllerSettings(metadata, session, fetcher),
       loadAchievementSettings(appId, fetcher),
       loadStatsSettings(appId, readStatsSchema, fetcher),
       loadInventorySettings(appId, session, fetcher),
     ])
-  const { files, language } = appMetadataFiles(metadata, dlcSettings.depots)
+  const { files, language } = appMetadataFiles(metadata, installedDepotIds)
   files.set('steam_appid.txt', `${appId}\n`)
   const sections = [
     ['[app::dlcs]', 'unlock_all=0', ...dlcSettings.entries],
@@ -136,8 +139,17 @@ async function generateStagedSettings(
 
 function appMetadataFiles(
   metadata: ReturnType<typeof parseAppMetadata>,
-  depots: number[],
+  installedDepotIds: readonly number[] | undefined,
 ) {
+  // GBE reports this list as installed. Fall back to the base app's published
+  // depots only when the installed depots and their mount order are unknown.
+  const depots = installedDepotIds?.length
+    ? installedDepotIds
+    : [
+        ...new Set(
+          parseSteamIds(Object.keys(metadata.depots).map((id) => id.trim())),
+        ),
+      ].sort((left, right) => left - right)
   const languages = supportedLanguages(metadata)
   const appBranches = branches(metadata)
   const files = new Map<string, string>()
@@ -402,6 +414,6 @@ async function preserveUnreplacedFiles(
   })
 }
 
-function linesFile(lines: (string | number)[]): string {
+function linesFile(lines: readonly (string | number)[]): string {
   return `${lines.join('\n')}\n`
 }
