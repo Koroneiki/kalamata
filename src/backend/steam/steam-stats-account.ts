@@ -60,10 +60,14 @@ export class SteamStatsAccount {
 
   constructor(
     private readonly store: ReturnType<typeof steamStatsTokenStore>,
-    private readonly createLogin: () => LoginAttempt['login'] = () =>
-      new LoginSession(EAuthTokenPlatformType.SteamClient, {
+    private readonly createLogin: () => LoginAttempt['login'] = () => {
+      const login = new LoginSession(EAuthTokenPlatformType.SteamClient, {
         machineFriendlyName: 'Kalamata',
-      }),
+      })
+      // The dependency's DEBUG logger includes Steam Guard codes and refresh tokens.
+      login.removeAllListeners('debug')
+      return login
+    },
   ) {}
 
   async status(): Promise<SteamStatsSignIn> {
@@ -174,8 +178,18 @@ export class SteamStatsAccount {
     this.#restored ??= this.store
       .get()
       .then((value) => {
-        if (value)
-          this.#setCredential(credentialSchema.parse(JSON.parse(value)))
+        if (value === null) return
+        try {
+          const credential = credentialSchema.parse(JSON.parse(value))
+          steamTokenExpiry(credential.refreshToken)
+          this.#setCredential(credential)
+        } catch {
+          this.#status = {
+            status: 'signed-out',
+            error:
+              'The saved Steam sign-in is invalid. Sign in again to replace it.',
+          }
+        }
       })
       .catch(() => {
         throw new Error('Could not read the Steam sign-in from secure storage.')

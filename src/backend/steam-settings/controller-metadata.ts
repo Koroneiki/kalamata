@@ -3,6 +3,7 @@ import type { Fetcher } from '../shared/network-diagnostics.ts'
 import type { SteamSession } from '../steam/steam-session.ts'
 import type { AppMetadata } from './app-metadata.ts'
 import { parseControllerVdf } from './controller-vdf.ts'
+import { fetchSteamFile } from './steam-fetch.ts'
 
 const xboxTypes = new Map([
   ['controller_xbox360', 'XBOX360'],
@@ -18,8 +19,10 @@ const publicFile = z
         protocol: /^https$/u,
         hostname: /(?:^|\.)(?:steamusercontent\.com|steamstatic\.com)$/u,
       })
-      .transform((value) => new URL(value))
-      .refine((url) => !url.username && !url.password && !url.port),
+      .refine((value) => {
+        const url = new URL(value)
+        return !url.username && !url.password && !url.port
+      }),
   })
   .optional()
   .catch(undefined)
@@ -55,9 +58,13 @@ function controllerCandidates(app: AppMetadata) {
     )
 }
 
-interface ControllerSettings {
+export interface ControllerMapping {
   type: string
   actionSets: ReadonlyMap<string, string>
+}
+
+interface ControllerSettings {
+  mapping?: ControllerMapping
   warnings: string[]
 }
 
@@ -68,16 +75,11 @@ export async function loadControllerSettings(
 ): Promise<ControllerSettings> {
   const candidates = controllerCandidates(app)
   const warnings: string[] = []
-  const empty = {
-    type: 'XBOX360',
-    actionSets: new Map<string, string>(),
-    warnings,
-  }
   if (!candidates.length) {
     warnings.push(
       'No public Xbox 360 or Xbox One controller mapping is listed for this app.',
     )
-    return empty
+    return { mapping: { type: 'XBOX360', actionSets: new Map() }, warnings }
   }
 
   let files: z.infer<typeof publishedFiles>
@@ -89,16 +91,16 @@ export async function loadControllerSettings(
     files = publishedFiles.parse(response.files)
   } catch {
     warnings.push('Steam could not provide controller file details.')
-    return empty
+    return { warnings }
   }
 
   // GBE has one set of files for XInput, so use the first usable layout
   // instead of mixing bindings from competing defaults.
   for (const { id, type } of candidates) {
     const mapping = await tryController(id, type, files[id], warnings, fetcher)
-    if (mapping) return { ...mapping, warnings }
+    if (mapping) return { mapping, warnings }
   }
-  return empty
+  return { warnings }
 }
 
 async function tryController(
@@ -109,8 +111,9 @@ async function tryController(
   fetcher: Fetcher,
 ) {
   try {
-    const vdf = await downloadVdf(file, fetcher)
-    const parsed = parseControllerVdf(vdf, advertisedType)
+    if (!file) throw new Error('Steam did not expose a public download')
+    const response = await fetchSteamFile(fetcher, file.file_url)
+    const parsed = parseControllerVdf(await response.text(), advertisedType)
     const type = xboxTypes.get(parsed.type)
     if (!type || !parsed.actionSets.size) {
       warnings.push(
@@ -129,17 +132,4 @@ async function tryController(
       `Controller mapping ${id} unavailable: ${error instanceof Error ? error.message : String(error)}.`,
     )
   }
-}
-
-async function downloadVdf(
-  file: z.infer<typeof publicFile>,
-  fetcher: Fetcher,
-): Promise<string> {
-  if (!file) throw new Error('Steam did not expose a public download')
-  const response = await fetcher(file.file_url, { redirect: 'error' })
-  if (!response.ok) {
-    await response.body?.cancel()
-    throw new Error(`Steam download returned HTTP ${response.status}`)
-  }
-  return response.text()
 }

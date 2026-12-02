@@ -39,11 +39,12 @@ The generator does not read a local Steam installation. If the full stats schema
 is unavailable, either entry point keeps existing stats, progress rules, and
 achievement translations for the same AppID.
 
-Use a dedicated output directory per AppID. Regenerating the same AppID keeps
-files the generator doesn't manage, including custom or edited controller
-bindings. A retry recovers an interrupted publish before fetching fresh
-metadata. Keep the `.steam_settings.lock` file alongside `steam_settings` so
-concurrent runs share the same lock.
+Use a dedicated output directory per AppID. Kalamata only replaces a nonempty
+`steam_settings` directory when its `steam_appid.txt` matches. Regenerating
+keeps files the generator doesn't manage, including custom or edited
+controller bindings. A retry recovers an interrupted publish before fetching
+fresh metadata. Keep the `.steam_settings.lock` file alongside `steam_settings`
+so concurrent runs share the same lock.
 
 If Steam's public achievement data or a referenced icon is unavailable, the
 previous achievement files are kept. A confirmed empty schema removes them.

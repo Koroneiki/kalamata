@@ -19,6 +19,8 @@ interface PackageDiscovery {
 // Reuse startup metadata across UI consumers, not indefinitely across a Steam session.
 const PRODUCT_REUSE_MS = 60_000
 
+class UnknownSteamAppError extends Error {}
+
 class ProductBatch<T> {
   private readonly pending = new Map<number, Promise<T>>()
   private readonly pendingFresh = new Map<number, Promise<T>>()
@@ -36,7 +38,7 @@ class ProductBatch<T> {
       ids: number[],
       fresh: boolean,
       epoch: number,
-    ) => Promise<Map<number, T>>,
+    ) => Promise<Map<number, T | Error>>,
     private readonly currentEpoch: () => number,
   ) {}
 
@@ -85,7 +87,8 @@ class ProductBatch<T> {
               if (pending.get(appId) === requests.get(appId))
                 pending.delete(appId)
               const result = results.get(appId)
-              if (result) handlers.resolve(result)
+              if (result instanceof Error) handlers.reject(result)
+              else if (result) handlers.resolve(result)
               else
                 handlers.reject(
                   new Error(
@@ -113,7 +116,7 @@ export class ProductInfoService {
   private readonly baseExpires = new Map<number, number>()
   private readonly enrichedExpires = new Map<number, number>()
   private readonly baseRequestVersion = new Map<number, number>()
-  private readonly baseBatch = new ProductBatch(
+  private readonly baseBatch = new ProductBatch<ProductInfo>(
     (ids: number[], _fresh: boolean, epoch: number) =>
       this.fetchBaseBatch(ids, epoch),
     () => this.epoch,
@@ -176,22 +179,26 @@ export class ProductInfoService {
     return this.baseBatch.request(appId, fresh)
   }
 
-  async getListedDlcInfo(
-    product: ProductInfo,
-    linkedAppIds: number[],
-  ): Promise<Pick<ProductInfoResult, 'listedDlcAppIds' | 'dlcProducts'>> {
+  async getListedDlcInfo(product: ProductInfo, linkedAppIds: number[]) {
     const listedDlcAppIds = [
       ...new Set([...directDlcAppIds(product), ...linkedAppIds]),
     ]
     // Settings generation needs published names, independent of store/package grants.
-    const dlcProducts = await this.getDlcProducts(listedDlcAppIds, false)
-    return { listedDlcAppIds, dlcProducts }
+    const failedDlcAppIds: number[] = []
+    const dlcProducts = await this.getDlcProducts(
+      listedDlcAppIds,
+      false,
+      (id) => {
+        failedDlcAppIds.push(id)
+      },
+    )
+    return { listedDlcAppIds, dlcProducts, failedDlcAppIds }
   }
 
   private async fetchBaseBatch(
     appIds: number[],
     epoch: number,
-  ): Promise<Map<number, ProductInfo>> {
+  ): Promise<Map<number, ProductInfo | Error>> {
     const versions = new Map(
       appIds.map((id) => {
         const version = (this.baseRequestVersion.get(id) ?? 0) + 1
@@ -201,10 +208,11 @@ export class ProductInfoService {
     )
     const client = await this.session.getClient()
     const result = await client.getProductInfo(appIds, [], true)
-    const products = new Map<number, ProductInfo>()
+    const products = new Map<number, ProductInfo | Error>()
     for (const id of appIds) {
-      const product = validProductInfo(result, id)
-      if (!product) continue
+      const product = readProductInfo(result, id)
+      products.set(id, product)
+      if (product instanceof Error) continue
       const previous = this.base.get(id)
       if (
         epoch === this.epoch &&
@@ -215,7 +223,6 @@ export class ProductInfoService {
         this.base.set(id, product)
         this.baseExpires.set(id, Date.now() + PRODUCT_REUSE_MS)
       }
-      products.set(id, product)
     }
     return products
   }
@@ -348,9 +355,15 @@ export class ProductInfoService {
   private async getDlcProducts(
     appIds: number[],
     fresh: boolean,
+    reportFailure?: (appId: number) => void,
   ): Promise<ProductInfo[]> {
     const products = await Promise.all(
-      appIds.map((id) => this.getProductInfo(id, fresh).catch(() => null)),
+      appIds.map((id) =>
+        this.getProductInfo(id, fresh).catch((error) => {
+          if (!(error instanceof UnknownSteamAppError)) reportFailure?.(id)
+          return null
+        }),
+      ),
     )
     // DLC enrichment must not make otherwise valid base metadata unusable.
     return products.filter(
@@ -543,28 +556,23 @@ function productDepotIds(product: ProductInfo): number[] {
   })
 }
 
-function requiredProductInfo(
+function readProductInfo(
   result: SteamUser.ProductInfo,
   appId: number,
-): ProductInfo {
+): ProductInfo | Error {
   if (result.unknownApps.includes(appId)) {
-    throw new Error(`Steam app ${appId} does not exist`)
+    return new UnknownSteamAppError(
+      `Steam returned no product information for app ${appId}`,
+    )
   }
   const product = result.apps[appId]
   if (!product) {
-    throw new Error(`Steam returned no product information for app ${appId}`)
+    return new Error(`Steam returned no product information for app ${appId}`)
   }
-  return productInfo(appId, product)
-}
-
-function validProductInfo(
-  result: SteamUser.ProductInfo,
-  appId: number,
-): ProductInfo | null {
   try {
-    return requiredProductInfo(result, appId)
-  } catch {
-    return null
+    return productInfo(appId, product)
+  } catch (error) {
+    return asError(error)
   }
 }
 

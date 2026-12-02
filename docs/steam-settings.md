@@ -20,7 +20,8 @@ endpoints without reading a local Steam installation.
   machine-specific paths from the examples.
 - **`supported_languages.txt`, `depots.txt`:** One deduplicated Steam language
   token or numeric depot ID per line. Include depots exposed for the app and its
-  listed DLC.
+  listed DLC. On a partial DLC refresh, keep the same AppID's known depot IDs
+  and reuse existing DLC names for the entries that failed to refresh.
 - **`branches.json`:** Array of branch objects: `name` and, where available,
   `description`, `protected`, `build_id`, and `time_updated`. Put `public` first
   when present.
@@ -52,11 +53,12 @@ reject duplicate identifiers.
 - `hidden` is `0` or `1`; VS26 also accepts `"0"` and `"1"`.
 - `icon` and `icon_gray` point to unlocked and locked PNG/JPEG files relative to
   `steam_settings`. `icongray` is a legacy alias. Deduplicate downloads and use
-  distinct default unlocked and locked art when Steam omits an icon.
+  the bundled unlocked and locked placeholders when Steam omits an icon.
 - `unlock_percentage` is an optional number from 0 to 100. Join
   `GetGlobalAchievementPercentagesForApp/v2` by achievement API name, or use the
   Community page's embedded `globalpercentages` joined by `internal_key`.
-  Leave unknown rates absent.
+  If neither source can supply a rate during an outage, retain the last known
+  rate for the same achievement when available.
 - `progress` links an achievement to an actual stat. For a `statvalue` rule,
   emit `value.operation`, `value.operand1` (the stat's API name), and `min_val`
   and `max_val` as numeric strings. For example, Portal's

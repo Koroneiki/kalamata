@@ -17,8 +17,8 @@ import { generateSteamSettings } from '../../src/backend/steam-settings/generato
 import { ProductInfoService } from '../../src/backend/steam/product-info-service.ts'
 import type { ProductInfo } from '../../src/backend/steam/types.ts'
 
-test('generates published metadata and retains inventory when a refresh fails', async () => {
-  const apps = new Map([
+test('generates published metadata and retains known DLC and inventory data on partial refresh', async () => {
+  const apps = new Map<number, object>([
     [
       100,
       {
@@ -69,6 +69,7 @@ test('generates published metadata and retains inventory when a refresh fails', 
   ])
   let catalogAvailable = true
   let catalogAppId = 100
+  let dlcUnavailable = false
   const session = {
     getClient: async () =>
       ({
@@ -76,7 +77,7 @@ test('generates published metadata and retains inventory when a refresh fails', 
           apps: Object.fromEntries(
             ids.flatMap((id) => {
               const appinfo = apps.get(id)
-              return appinfo
+              return appinfo && !(id === 200 && dlcUnavailable)
                 ? [[id, { appinfo, changenumber: 1, missingToken: false }]]
                 : []
             }),
@@ -157,22 +158,63 @@ test('generates published metadata and retains inventory when a refresh fails', 
     expect(await read('items.json')).toBe(items)
 
     await expect(
-      generateSteamSettings(999, root, products, session),
+      generateSteamSettings(999, join(root, '999'), products, session),
     ).rejects.toThrow('999')
     expect(await read('steam_appid.txt')).toBe('100\n')
     expect(await read('configs.app.ini')).toBe(app)
 
+    dlcUnavailable = true
+    apps.set(300, { common: { name: 'Updated add-on' }, depots: { 301: {} } })
+    products.clear(200)
+    products.clear(300)
+    await generateSteamSettings(100, root, products, session, fetcher)
+    expect(await read('configs.app.ini')).toContain(
+      '200=First add-on\n201=\n300=Updated add-on',
+    )
+    expect(await read('depots.txt')).toBe('101\n102\n202\n301\n')
+
+    dlcUnavailable = false
+    apps.delete(200)
+    await generateSteamSettings(100, root, products, session, fetcher)
+    expect(await read('configs.app.ini')).toContain(
+      '200=\n201=\n300=Updated add-on',
+    )
+    expect(await read('depots.txt')).toBe('101\n102\n301\n')
+
+    await writeFile(
+      join(steamSettingsDirectory, 'leaderboards.txt'),
+      'custom\n',
+    )
+    await expect(
+      generateSteamSettings(400, root, products, session, fetcher),
+    ).rejects.toThrow('Choose a different output folder')
+    expect(await read('leaderboards.txt')).toBe('custom\n')
+    expect(await read('steam_appid.txt')).toBe('100\n')
+
     catalogAvailable = false
-    await generateSteamSettings(400, root, products, session, fetcher)
-    expect(await read('steam_appid.txt')).toBe('400\n')
-    expect((await readdir(steamSettingsDirectory)).sort()).toEqual([
+    const sparseRoot = join(root, '400')
+    const sparseSettings = join(sparseRoot, 'steam_settings')
+    await mkdir(sparseSettings, { recursive: true })
+    await writeFile(join(sparseSettings, 'leaderboards.txt'), 'unverified\n')
+    await expect(
+      generateSteamSettings(400, sparseRoot, products, session, fetcher),
+    ).rejects.toThrow('Choose a different output folder')
+    expect(
+      await readFile(join(sparseSettings, 'leaderboards.txt'), 'utf8'),
+    ).toBe('unverified\n')
+    await rm(join(sparseSettings, 'leaderboards.txt'))
+    await generateSteamSettings(400, sparseRoot, products, session, fetcher)
+    expect(
+      await readFile(join(sparseSettings, 'steam_appid.txt'), 'utf8'),
+    ).toBe('400\n')
+    expect((await readdir(sparseSettings)).sort()).toEqual([
       'configs.app.ini',
       'configs.main.ini',
       'configs.overlay.ini',
       'configs.user.ini',
       'steam_appid.txt',
     ])
-    expect((await readdir(root)).sort()).toEqual([
+    expect((await readdir(sparseRoot)).sort()).toEqual([
       '.steam_settings.lock',
       'steam_settings',
     ])
@@ -194,7 +236,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
   }
   const products = {
     getProductInfo: async () => product,
-    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+    getListedDlcInfo: noListedDlc,
   }
   const session = {
     getClient: async () => {
@@ -206,6 +248,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
     'base64',
   )
   const achievement = {
+    internal_key: 10,
     api_name: 'ACH.TEST',
     name: 'Test achievement',
     description: 'Finish the test',
@@ -215,6 +258,8 @@ test('refreshes achievements and their icons as a group and keeps previous files
   }
   let servePage = true
   let serveRates = true
+  let embeddedRates: Record<string, number | string> | undefined = { '10': 12 }
+  let includeMissingIcons = false
   let noAchievements = false
   let brokenIcon = false
   let unlockedIcon = 'color.png'
@@ -227,7 +272,22 @@ test('refreshes achievements and their icons as a group and keeps previous files
               appId,
               noAchievements
                 ? []
-                : [[{ ...achievement, icon_achieved: unlockedIcon }]],
+                : [
+                    [
+                      { ...achievement, icon_achieved: unlockedIcon },
+                      ...(includeMissingIcons
+                        ? [
+                            {
+                              internal_key: 11,
+                              api_name: 'ACH.NO_ICONS',
+                              name: 'No Steam art',
+                              hidden: true,
+                            },
+                          ]
+                        : []),
+                    ],
+                  ],
+              embeddedRates,
             )
           : new Response('', { status: 503 })
       case 'api.steampowered.com':
@@ -295,12 +355,13 @@ test('refreshes achievements and their icons as a group and keeps previous files
 
     brokenIcon = false
     serveRates = false
+    embeddedRates = undefined
     const refreshed = await generate()
     expect(refreshed.warnings).toContainEqual(
       expect.stringContaining('unlock rates unavailable'),
     )
     const [updated] = JSON.parse(await readFile(manifest, 'utf8'))
-    expect(updated).not.toHaveProperty('unlock_percentage')
+    expect(updated.unlock_percentage).toBe(0)
     expect(await readFile(join(settings, updated.icon))).toEqual(icon)
     expect(
       await readdir(join(settings, 'img', 'kalamata-achievements')),
@@ -311,6 +372,23 @@ test('refreshes achievements and their icons as a group and keeps previous files
     expect(
       await readFile(join(settings, 'controller', 'glyphs', 'button.png')),
     ).toEqual(icon)
+
+    embeddedRates = { '10': '23.5', '11': 0 }
+    includeMissingIcons = true
+    const withFallbacks = await generate()
+    expect(withFallbacks.warnings).not.toContainEqual(
+      expect.stringContaining('unlock rates unavailable'),
+    )
+    const [withEmbeddedRate, missingIcons] = JSON.parse(
+      await readFile(manifest, 'utf8'),
+    )
+    expect(withEmbeddedRate.unlock_percentage).toBe(23.5)
+    expect(missingIcons.unlock_percentage).toBe(0)
+    const unlocked = await readFile(join(settings, missingIcons.icon))
+    const locked = await readFile(join(settings, missingIcons.icon_gray))
+    expect(unlocked.subarray(0, 8)).toEqual(icon.subarray(0, 8))
+    expect(locked.subarray(0, 8)).toEqual(icon.subarray(0, 8))
+    expect(unlocked).not.toEqual(locked)
 
     noAchievements = true
     await writeFile(join(settings, 'img', 'manual.png'), icon)
@@ -338,7 +416,7 @@ test('generates typed stats, progress, and translations and retains them on sche
       changenumber: 1,
       missingToken: false,
     }),
-    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+    getListedDlcInfo: noListedDlc,
   }
   const session = {
     getClient: async (): Promise<never> => {
@@ -445,7 +523,11 @@ test('generates typed stats, progress, and translations and retains them on sche
         node(
           '1',
           field('name', 'ACH_PLAIN'),
-          node('display', node('name', field('german', 'Ohne Fortschritt'))),
+          node(
+            'display',
+            node('name', field('german', 'Ohne Fortschritt')),
+            node('desc', field('english', 'Signed-in description')),
+          ),
         ),
       ),
     ),
@@ -502,6 +584,7 @@ test('generates typed stats, progress, and translations and retains them on sche
       {
         name: 'ACH_PLAIN',
         displayName: { english: 'No progress', german: 'Ohne Fortschritt' },
+        description: { english: 'Signed-in description' },
       },
     ])
 
@@ -511,7 +594,10 @@ test('generates typed stats, progress, and translations and retains them on sche
     expect(await readFile(output, 'utf8')).toBe(typed)
     expect(await readAchievements()).toMatchObject([
       { displayName: { english: title, german: 'Erfolg' }, progress },
-      { displayName: { english: 'No progress', german: 'Ohne Fortschritt' } },
+      {
+        displayName: { english: 'No progress', german: 'Ohne Fortschritt' },
+        description: { english: 'Signed-in description' },
+      },
     ])
 
     schemaFailed = false
@@ -561,7 +647,7 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
   }
   const products = {
     getProductInfo: async () => product,
-    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+    getListedDlcInfo: noListedDlc,
   }
   const session = {
     getClient: async (): Promise<never> => {
@@ -607,10 +693,11 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
   }
 })
 
-test('regeneration retires unchanged generated bindings and preserves custom and edited files', async () => {
+test('regeneration retains bindings on failed refresh and retires only unchanged generated bindings on removal', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-controller-'))
   const appId = 620
   let mappingAvailable = false
+  let downloadAvailable = true
   const products = {
     getProductInfo: async (): Promise<ProductInfo> => {
       const appinfo = {
@@ -620,7 +707,7 @@ test('regeneration retires unchanged generated bindings and preserves custom and
       } as const
       return { appId, appinfo, changenumber: 1, missingToken: false }
     },
-    getListedDlcInfo: async () => ({ listedDlcAppIds: [], dlcProducts: [] }),
+    getListedDlcInfo: noListedDlc,
   }
   const session = {
     getClient: async () =>
@@ -647,7 +734,11 @@ test('regeneration retires unchanged generated bindings and preserves custom and
   }`
   const fetcher: Fetcher = (input) =>
     new URL(String(input)).pathname.endsWith('.vdf')
-      ? Promise.resolve(new Response(vdf))
+      ? Promise.resolve(
+          downloadAvailable
+            ? new Response(vdf)
+            : new Response(null, { status: 503 }),
+        )
       : emptyAchievements(input)
   const generate = () =>
     generateSteamSettings(appId, root, products, session, fetcher)
@@ -669,6 +760,15 @@ test('regeneration retires unchanged generated bindings and preserves custom and
     expect(await readFile(join(controller, 'Edited.txt'), 'utf8')).toBe(
       'Manual=B\n',
     )
+
+    downloadAvailable = false
+    await generate()
+    expect(await readFile(join(controller, 'Stale.txt'), 'utf8')).toBe(
+      'Move=LJOY=joystick_move\n',
+    )
+    expect(
+      await readFile(join(steamSettingsDirectory, 'configs.app.ini'), 'utf8'),
+    ).toContain('[app::controller]\nsteam_input=1\ntype=XBOXONE')
 
     mappingAvailable = false
     await generate()
@@ -717,7 +817,15 @@ const emptyAchievements: Fetcher = async (input) => {
   return achievementPage(appId, [])
 }
 
-function achievementPage(appId: number, groups: object[][]): Response {
+async function noListedDlc() {
+  return { listedDlcAppIds: [], dlcProducts: [], failedDlcAppIds: [] }
+}
+
+function achievementPage(
+  appId: number,
+  groups: object[][],
+  percentages?: Record<string, number | string>,
+): Response {
   const queryData = JSON.stringify({
     queries: [
       {
@@ -728,6 +836,10 @@ function achievementPage(appId: number, groups: object[][]): Response {
             groups: groups.map((achievements) => ({ achievements })),
           },
         },
+      },
+      {
+        queryKey: ['achievements', appId, 'globalpercentages'],
+        state: { data: { percentages } },
       },
     ],
   })

@@ -108,3 +108,25 @@ test('Steam Guard can retry a code, and a cancelled attempt cannot save a late a
   await account.shutdown()
   expect(await store.get()).not.toBeNull()
 })
+
+test('a malformed saved sign-in can be replaced or removed', async () => {
+  const store = testStore()
+  await store.set('{')
+  const login = new TestLogin()
+  const account = new SteamStatsAccount(store, () => login)
+  expect(await account.status()).toMatchObject({
+    status: 'signed-out',
+    error: expect.stringContaining('Sign in again'),
+  })
+  expect(await account.session()).toBeUndefined()
+  await account.start('account', 'one-time-password')
+  login.emit('authenticated')
+  await account.shutdown()
+  expect(await new SteamStatsAccount(store).session()).toMatchObject({
+    refreshToken: token,
+  })
+
+  await store.set('{}')
+  await new SteamStatsAccount(store).signOut()
+  expect(await store.get()).toBeNull()
+})

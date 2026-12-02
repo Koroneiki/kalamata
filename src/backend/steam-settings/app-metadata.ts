@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import { steamIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
-import type { ProductInfo, ProductInfoResult } from '../steam/types.ts'
+import type { ProductInfoService } from '../steam/product-info-service.ts'
+import type { ProductInfo } from '../steam/types.ts'
 import { ufsSchema } from './cloud-directories.ts'
+import { readSavedSettingsFile, savedIniSection } from './saved-settings.ts'
 
 const text = z.string().trim().catch('')
 const flag = z
@@ -108,14 +110,13 @@ export function supportedLanguages(app: AppMetadata): string[] {
 
 const depotMap = z.object({ depots })
 
-export function depotIds(products: ProductInfo[]): number[] {
-  const ids = products.flatMap(({ appinfo }) =>
-    Object.keys(depotMap.parse(appinfo).depots).flatMap((key) => {
-      const parsed = steamIdStringSchema.safeParse(key)
-      return parsed.success ? [parsed.data] : []
-    }),
-  )
-  return [...new Set(ids)].sort((left, right) => left - right)
+function parseIdList(values: Iterable<string>): number[] {
+  const ids: number[] = []
+  for (const value of values) {
+    const parsed = steamIdStringSchema.safeParse(value.trim())
+    if (parsed.success) ids.push(parsed.data)
+  }
+  return ids
 }
 
 const branchMap = z.record(keys, branch).catch({})
@@ -155,15 +156,55 @@ export function linkedDlcAppIds(app: AppMetadata, appId: number): number[] {
 
 const dlcCommon = z.object({ common })
 
-export function dlcEntries(
-  dlc: Pick<ProductInfoResult, 'listedDlcAppIds' | 'dlcProducts'>,
-): string[] {
+export async function buildDlcSettings(
+  baseProduct: ProductInfo,
+  {
+    listedDlcAppIds,
+    dlcProducts,
+    failedDlcAppIds,
+  }: Awaited<ReturnType<ProductInfoService['getListedDlcInfo']>>,
+  existing: string | undefined,
+) {
   const names = new Map(
-    dlc.dlcProducts.map((product) => [
+    dlcProducts.map((product) => [
       product.appId,
       // DLC names are single-line INI values; don't let a name add a key.
       dlcCommon.parse(product.appinfo).common?.name.replace(/[\r\n\0]+/gu, ' '),
     ]),
   )
-  return dlc.listedDlcAppIds.map((id) => `${id}=${names.get(id) ?? ''}`)
+  const depots = new Set(
+    [baseProduct, ...dlcProducts].flatMap(({ appinfo }) =>
+      parseIdList(Object.keys(depotMap.parse(appinfo).depots)),
+    ),
+  )
+  if (existing && failedDlcAppIds.length) {
+    const previous = await readSavedDlcSettings(existing)
+    for (const id of failedDlcAppIds) names.set(id, previous.names.get(id))
+    // depots.txt has no DLC ownership information. Keep its known depot IDs
+    // until Steam can resolve all listed DLC and we can rebuild it completely.
+    for (const id of previous.depots) depots.add(id)
+  }
+  return {
+    entries: listedDlcAppIds.map((id) => `${id}=${names.get(id) ?? ''}`),
+    depots: [...depots].sort((left, right) => left - right),
+    warnings: failedDlcAppIds.length
+      ? ['Some Steam DLC metadata was unavailable during generation.']
+      : [],
+  }
+}
+
+async function readSavedDlcSettings(existing: string) {
+  const [ini, depots] = await Promise.all([
+    readSavedSettingsFile(existing, 'configs.app.ini'),
+    readSavedSettingsFile(existing, 'depots.txt'),
+  ])
+  const names = new Map<number, string>()
+  for (const line of savedIniSection(ini ?? '', 'app::dlcs')?.slice(1) ?? []) {
+    const [key, ...value] = line.split('=')
+    if (!key || !value.length) continue
+    const id = steamIdStringSchema.safeParse(key.trim())
+    if (id.success)
+      names.set(id.data, value.join('=').trim().replaceAll('\0', ' '))
+  }
+  return { names, depots: parseIdList((depots ?? '').split(/\r?\n/u)) }
 }

@@ -1,4 +1,11 @@
-import { cp, lstat, mkdir, readFile, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  writeFile,
+} from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import { z } from 'zod'
 import { steamIdSchema } from '../../types/schemas.ts'
@@ -13,17 +20,20 @@ import {
 } from './achievement-metadata.ts'
 import {
   branches,
-  depotIds,
-  dlcEntries,
+  buildDlcSettings,
   linkedDlcAppIds,
   parseAppMetadata,
   supportedLanguages,
 } from './app-metadata.ts'
 import { cloudDirectories } from './cloud-directories.ts'
 import { loadControllerSettings } from './controller-metadata.ts'
-import { writeControllerSettings } from './controller-output.ts'
+import {
+  controllerConfigLines,
+  writeControllerSettings,
+} from './controller-output.ts'
 import { loadInventorySettings } from './inventory-metadata.ts'
 import { publishSteamSettings } from './publication.ts'
+import { readSavedSettingsFile } from './saved-settings.ts'
 import {
   loadStatsSettings,
   type SchemaAchievements,
@@ -80,6 +90,7 @@ async function generateStagedSettings(
   fetcher: Fetcher,
   readStatsSchema: StatsSchemaSource | undefined,
 ) {
+  const existing = await existingSettingsForApp(steamSettingsDirectory, appId)
   const product = await products.getProductInfo(appId)
   const metadata = parseAppMetadata(product)
   const [dlc, controller, achievements, stats, inventory] = await Promise.all([
@@ -90,17 +101,13 @@ async function generateStagedSettings(
     loadInventorySettings(appId, session, fetcher),
   ])
   const languages = supportedLanguages(metadata)
-  const appDepots = depotIds([product, ...dlc.dlcProducts])
+  const dlcSettings = await buildDlcSettings(product, dlc, existing)
   const appBranches = branches(metadata)
   const cloud = cloudDirectories(metadata.ufs)
   const appIni = [
     ['[app::general]', 'is_beta_branch=0', 'branch_name=public'],
-    ['[app::dlcs]', 'unlock_all=0', ...dlcEntries(dlc)],
-    [
-      '[app::controller]',
-      `steam_input=${Number(controller.actionSets.size > 0)}`,
-      `type=${controller.type}`,
-    ],
+    ['[app::dlcs]', 'unlock_all=0', ...dlcSettings.entries],
+    await controllerConfigLines(controller.mapping, existing),
     [
       '[app::cloud_save::general]',
       'create_default_dir=0',
@@ -131,7 +138,8 @@ saves_folder_name=GSE Saves
   const files = new Map(required)
   if (languages.length)
     files.set('supported_languages.txt', linesFile(languages))
-  if (appDepots.length) files.set('depots.txt', linesFile(appDepots))
+  if (dlcSettings.depots.length)
+    files.set('depots.txt', linesFile(dlcSettings.depots))
   if (appBranches.length)
     files.set('branches.json', `${JSON.stringify(appBranches, null, 2)}\n`)
   // Only stage refreshed catalogs; absent ones are kept during publication.
@@ -142,10 +150,10 @@ saves_folder_name=GSE Saves
     if (content !== undefined) files.set(filename, content)
   })
 
-  await stageSettings(next, steamSettingsDirectory, {
+  await stageSettings(next, existing, {
     files,
     required,
-    actionSets: controller.actionSets,
+    actionSets: controller.mapping?.actionSets,
     achievements: achievements.files,
     schemaAchievements: stats.achievements,
   })
@@ -159,6 +167,7 @@ saves_folder_name=GSE Saves
         ? ('retained' as const)
         : ('unavailable' as const),
     warnings: [
+      ...dlcSettings.warnings,
       ...controller.warnings,
       ...achievements.warnings,
       ...stats.warnings,
@@ -169,28 +178,24 @@ saves_folder_name=GSE Saves
 
 async function stageSettings(
   next: string,
-  existing: string,
+  existing: string | undefined,
   settings: {
     files: ReadonlyMap<string, string>
     required: ReadonlyMap<string, string>
-    actionSets: ReadonlyMap<string, string>
+    actionSets: ReadonlyMap<string, string> | undefined
     achievements: AchievementFiles | null | undefined
     schemaAchievements: SchemaAchievements | undefined
   },
 ) {
   for (const [path, content] of settings.files)
     await writeFile(join(next, path), content, { flag: 'wx' })
-  const sameApp = await matchesAppId(
-    existing,
-    settings.files.get('steam_appid.txt')?.trim(),
-  )
   const replaceAchievementJson = await stageAchievements(
     next,
-    sameApp ? existing : undefined,
+    existing,
     settings.achievements,
     settings.schemaAchievements,
   )
-  if (sameApp) {
+  if (existing) {
     await preserveUnreplacedFiles(
       existing,
       next,
@@ -199,7 +204,8 @@ async function stageSettings(
       settings.achievements !== undefined,
     )
   }
-  await writeControllerSettings(next, settings.actionSets)
+  if (settings.actionSets)
+    await writeControllerSettings(next, settings.actionSets)
   for (const [path, expected] of settings.required) {
     if ((await readFile(join(next, path), 'utf8')) !== expected)
       throw new Error(`Staged steam_settings has invalid ${path}`)
@@ -217,9 +223,17 @@ async function stageAchievements(
   const saved = existing ? await readSavedAchievements(existing) : undefined
   // The signed-in schema can still enrich saved rows if the public refresh failed.
   const merged = files
-    ? files.entries.map((entry) =>
-        mergeAchievement(entry, schema, saved?.get(entry.name), entry),
-      )
+    ? files.entries.map((entry) => {
+        const previous = saved?.get(entry.name)
+        return {
+          ...mergeAchievement(entry, schema, previous, entry),
+          unlock_percentage:
+            entry.unlock_percentage ??
+            (files.percentagesRefreshed
+              ? undefined
+              : previous?.unlock_percentage),
+        }
+      })
     : saved &&
       Array.from(saved.values(), (entry) =>
         mergeAchievement(entry, schema, entry),
@@ -310,13 +324,13 @@ const savedAchievement = z.looseObject({
   displayName: savedText,
   description: savedText,
   progress: z.unknown().optional(),
+  unlock_percentage: z.number().optional().catch(undefined),
 })
 const savedAchievements = z.array(savedAchievement)
 
 async function readSavedAchievements(existing: string) {
-  const path = join(existing, 'achievements.json')
-  if (!(await lstat(path, { throwIfNoEntry: false }))?.isFile()) return
-  const json = await readFile(path, 'utf8')
+  const json = await readSavedSettingsFile(existing, 'achievements.json')
+  if (!json) return
   try {
     const entries = savedAchievements.safeParse(JSON.parse(json)).data
     if (entries) return new Map(entries.map((entry) => [entry.name, entry]))
@@ -325,13 +339,22 @@ async function readSavedAchievements(existing: string) {
   }
 }
 
-async function matchesAppId(existing: string, appId: string | undefined) {
-  if (!(await lstat(existing, { throwIfNoEntry: false }))?.isDirectory())
-    return false
+async function existingSettingsForApp(existing: string, appId: number) {
+  const entry = await lstat(existing, { throwIfNoEntry: false })
+  if (!entry) return
+  if (!entry.isDirectory())
+    throw new Error(`Expected a directory at ${existing}`)
   const appIdPath = join(existing, 'steam_appid.txt')
-  if (!(await lstat(appIdPath, { throwIfNoEntry: false }))?.isFile())
-    return false
-  return (await readFile(appIdPath, 'utf8')).trim() === appId
+  const appIdFile = await lstat(appIdPath, { throwIfNoEntry: false })
+  if (
+    appIdFile?.isFile() &&
+    (await readFile(appIdPath, 'utf8')).trim() === String(appId)
+  )
+    return existing
+  if (!appIdFile && !(await readdir(existing)).length) return
+  throw new Error(
+    `Cannot verify ${existing} belongs to AppID ${appId}. Choose a different output folder.`,
+  )
 }
 
 async function preserveUnreplacedFiles(

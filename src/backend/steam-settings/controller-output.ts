@@ -9,8 +9,27 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import type { ControllerMapping } from './controller-metadata.ts'
+import { readSavedSettingsFile, savedIniSection } from './saved-settings.ts'
 
 const ownershipSchema = z.record(z.string(), z.hash('sha256'))
+
+export async function controllerConfigLines(
+  mapping: ControllerMapping | undefined,
+  existing: string | undefined,
+) {
+  if (!mapping && existing) {
+    // Keep the prior controller settings together with their bindings on failure.
+    const ini = await readSavedSettingsFile(existing, 'configs.app.ini')
+    const section = savedIniSection(ini ?? '', 'app::controller')
+    if (section) return section
+  }
+  return [
+    '[app::controller]',
+    `steam_input=${Number(Boolean(mapping?.actionSets.size))}`,
+    `type=${mapping?.type ?? 'XBOX360'}`,
+  ]
+}
 
 export async function writeControllerSettings(
   next: string,

@@ -18,9 +18,16 @@ const iconName = z
   .or(z.literal(''))
   .optional()
 const publicAchievement = z.object({
+  internal_key: z
+    .union([
+      z.int().nonnegative().transform(String),
+      z.string().regex(/^\d+$/u),
+    ])
+    .optional()
+    .catch(undefined),
   api_name: z.string().min(1),
   name: z.string().min(1),
-  description: z.string().optional().default(''),
+  description: z.string().optional(),
   hidden: z.boolean(),
   icon_achieved: iconName,
   icon_unachieved: iconName,
@@ -54,18 +61,22 @@ const globalPercentages = z.object({
     achievements: z.array(z.object({ name: z.string(), percent: percentage })),
   }),
 })
+const communityPercentages = z.object({
+  percentages: z.record(z.string(), percentage.optional().catch(undefined)),
+})
 
 export interface AchievementFiles {
   entries: Array<{
     name: string
     displayName: string
-    description: string
+    description?: string
     hidden: '0' | '1'
-    icon?: string
-    icon_gray?: string
+    icon: string
+    icon_gray: string
     unlock_percentage?: number
   }>
   images: ReadonlyMap<string, Uint8Array>
+  percentagesRefreshed: boolean
 }
 
 export const achievementTranslations = z
@@ -78,23 +89,33 @@ export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
   try {
     const url = `https://steamcommunity.com/achievements/${appId}?l=english`
     const response = await fetchSteamFile(fetcher, url)
-    const achievements = parseAchievements(await response.text(), appId)
+    const { achievements, embeddedRates } = parseAchievements(
+      await response.text(),
+      appId,
+    )
     // An empty schema supersedes the prior files; only an unavailable one preserves them.
     if (!achievements.length) return { files: null, warnings }
     const images = await downloadAchievementImages(appId, achievements, fetcher)
-    const percentages = await loadPercentages(appId, fetcher, warnings)
+    const percentages = await loadPercentages(appId, fetcher)
     const entries: AchievementFiles['entries'] = achievements.map(
       (achievement) => ({
         name: achievement.api_name,
         displayName: achievement.name,
         description: achievement.description,
         hidden: achievement.hidden ? '1' : '0',
-        icon: imagePath(achievement.icon_achieved),
-        icon_gray: imagePath(achievement.icon_unachieved),
-        unlock_percentage: percentages.get(achievement.api_name),
+        icon: imagePath(images, achievement.icon_achieved, 'unlocked'),
+        icon_gray: imagePath(images, achievement.icon_unachieved, 'locked'),
+        unlock_percentage:
+          percentages?.get(achievement.api_name) ??
+          embeddedRates[achievement.internal_key ?? ''],
       }),
     )
-    files = { entries, images }
+    if (
+      !percentages &&
+      entries.some((entry) => entry.unlock_percentage === undefined)
+    )
+      warnings.push('Steam global achievement unlock rates unavailable.')
+    files = { entries, images, percentagesRefreshed: percentages !== undefined }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     warnings.push(`Achievement files unavailable: ${reason}`)
@@ -102,8 +123,28 @@ export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
   return { files, warnings }
 }
 
-const imagePath = (filename?: string) =>
-  filename ? `${achievementImagesPath}/${filename}` : undefined
+// Bundled 32px padlock and checkmark placeholders keep missing art usable offline.
+const defaultIcons = {
+  locked: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQMAAABJtOi3AAAABlBMVEUtND7U2uLlUw3eAAAAH0lEQVR4nGNgIALY/0EhLGRwEP//oxD/6jEJNCUEAQCFNhc+7CrHxAAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+  unlocked: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgAQMAAABJtOi3AAAABlBMVEUWVmXW9+nAbAE3AAAAN0lEQVR4nGNgoAw0ADEjiGBuYGBkYAdx+IDEARmg0AMLIFFQACQsHgAJ2QNAgh+klh2kk4ko8wH/wwd+evLVEwAAAABJRU5ErkJggg==',
+    'base64',
+  ),
+}
+
+function imagePath(
+  images: Map<string, Uint8Array>,
+  filename: string | undefined,
+  fallback: keyof typeof defaultIcons,
+) {
+  // Steam icon names cannot begin with `~`, so the placeholders cannot collide.
+  const name = filename || `~default-${fallback}.png`
+  if (!filename) images.set(name, defaultIcons[fallback])
+  return `${achievementImagesPath}/${name}`
+}
 
 function parseAchievements(html: string, appId: number) {
   // Only the inert server-rendered JSON has the API names; the visible HTML doesn't.
@@ -112,11 +153,14 @@ function parseAchievements(html: string, appId: number) {
     throw new Error('Steam did not expose a public achievement schema')
   const page = pageState.parse(JSON.parse(script.text()))
   const { queries } = queryState.parse(JSON.parse(page.renderContext.queryData))
-  const schema = queries.find(
-    ({ queryKey: [type, id, key] }) =>
-      type === 'achievements' && id === appId && key === 'schema_v2',
+  const appQueries = new Map(
+    queries
+      .filter(
+        ({ queryKey: [type, id] }) => type === 'achievements' && id === appId,
+      )
+      .map(({ queryKey, state }) => [queryKey[2], state.data]),
   )
-  const { appid, groups } = achievementSchema.parse(schema?.state.data)
+  const { appid, groups } = achievementSchema.parse(appQueries.get('schema_v2'))
   if (appid !== appId) throw new Error('Steam returned a different AppID')
   const achievements = groups.flatMap(({ achievements }) => achievements)
   const names = new Set(
@@ -124,14 +168,13 @@ function parseAchievements(html: string, appId: number) {
   )
   if (names.size !== achievements.length)
     throw new Error('Steam returned duplicate achievement names')
-  return achievements
+  const rates = communityPercentages.safeParse(
+    appQueries.get('globalpercentages'),
+  )
+  return { achievements, embeddedRates: rates.data?.percentages ?? {} }
 }
 
-async function loadPercentages(
-  appId: number,
-  fetcher: Fetcher,
-  warnings: string[],
-) {
+async function loadPercentages(appId: number, fetcher: Fetcher) {
   const percentages = new Map<string, number>()
   try {
     const url = `https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid=${appId}`
@@ -139,11 +182,10 @@ async function loadPercentages(
     const data = globalPercentages.parse(await response.json())
     for (const { name, percent } of data.achievementpercentages.achievements)
       percentages.set(name, percent)
+    return percentages
   } catch {
-    // VS26 treats the rate as optional, so this endpoint can't block the icons and names.
-    warnings.push('Steam global achievement unlock rates unavailable.')
+    return undefined
   }
-  return percentages
 }
 
 async function downloadAchievementImages(
