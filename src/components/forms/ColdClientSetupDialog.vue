@@ -16,6 +16,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
+import { appToast } from '@/lib/toast'
 import type {
   ColdClientSetupDraft,
   ColdClientSetupWarning,
@@ -30,7 +31,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
-  error: [message: string]
 }>()
 
 const draft = ref<ColdClientSetupDraft | null>(null)
@@ -152,6 +152,7 @@ watch(
 
 function confirmSetup() {
   if (!draft.value || !canReview.value) return
+  const appName = props.appName
   const operation = configureMutation.mutateAsync({
     appId: props.appId,
     executableRelativePath: selectedExecutable.value,
@@ -162,9 +163,11 @@ function confirmSetup() {
     gbeAssetId: draft.value.gbe.assetId,
   })
   emit('update:open', false)
-  void operation.catch((reason) =>
-    emit('error', reason instanceof Error ? reason.message : String(reason)),
-  )
+  void operation.catch((reason) => {
+    appToast.error(`ColdClient setup failed for ${appName}`, {
+      description: reason instanceof Error ? reason.message : String(reason),
+    })
+  })
 }
 
 function selectLaunchSource(event: Event) {

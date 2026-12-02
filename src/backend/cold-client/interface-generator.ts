@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 interface InterfaceProcessRunner {
@@ -7,7 +7,7 @@ interface InterfaceProcessRunner {
     steamApiPath: string,
     workingDirectory: string,
     signal: AbortSignal,
-  ): Promise<number>
+  ): Promise<{ exitCode: number; stderr: string }>
 }
 
 export class ColdClientInterfaceGenerator {
@@ -26,23 +26,25 @@ export class ColdClientInterfaceGenerator {
     const workingDirectory = await mkdtemp(join(temporaryRoot, 'interfaces-'))
     try {
       signal.throwIfAborted()
-      const exitCode = await this.runProcess(
+      // The Windows GBE tool can crash when its DLL argument contains non-ASCII
+      // characters. Keep the argument ASCII even when the working path isn't.
+      const inputName = 'input.dll'
+      await copyFile(steamApiPath, join(workingDirectory, inputName))
+      signal.throwIfAborted()
+      const { exitCode, stderr } = await this.runProcess(
         executable,
-        steamApiPath,
+        inputName,
         workingDirectory,
         signal,
       )
       signal.throwIfAborted()
       if (exitCode !== 0) {
-        throw new Error(`Interface generator exited with code ${exitCode}`)
+        const detail = stderr.trim() || `exit code ${exitCode}`
+        throw new Error(`Could not generate Steam interfaces: ${detail}`)
       }
       const output = join(workingDirectory, 'steam_interfaces.txt')
-      const metadata = await lstat(output)
-      if (
-        !metadata.isFile() ||
-        metadata.isSymbolicLink() ||
-        metadata.size === 0
-      ) {
+      const metadata = await lstat(output, { throwIfNoEntry: false })
+      if (!metadata?.isFile() || metadata.size === 0) {
         throw new Error(
           'Interface generator did not create steam_interfaces.txt',
         )
@@ -60,21 +62,24 @@ async function defaultRunProcess(
   steamApiPath: string,
   workingDirectory: string,
   signal: AbortSignal,
-): Promise<number> {
+): ReturnType<InterfaceProcessRunner> {
   signal.throwIfAborted()
   const subprocess = Bun.spawn([executable, steamApiPath], {
     cwd: workingDirectory,
     stdin: 'ignore',
     stdout: 'ignore',
-    stderr: 'ignore',
+    stderr: 'pipe',
     windowsHide: true,
   })
   const abort = () => subprocess.kill()
   signal.addEventListener('abort', abort, { once: true })
   try {
-    const exitCode = await subprocess.exited
+    const [exitCode, stderr] = await Promise.all([
+      subprocess.exited,
+      new Response(subprocess.stderr).text(),
+    ])
     signal.throwIfAborted()
-    return exitCode
+    return { exitCode, stderr }
   } finally {
     signal.removeEventListener('abort', abort)
   }

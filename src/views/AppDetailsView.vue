@@ -810,7 +810,6 @@ async function browseLocalFiles() {
             :app-name="data.name"
             :install-path="data.installPath"
             @update:open="coldClientSetupOpen = $event"
-            @error="mutationError = $event"
           />
         </template>
 

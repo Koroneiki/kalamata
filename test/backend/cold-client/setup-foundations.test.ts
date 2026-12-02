@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { updateColdClientLoaderIni } from '../../../src/backend/cold-client/ini.ts'
 import { ColdClientInterfaceGenerator } from '../../../src/backend/cold-client/interface-generator.ts'
 import {
@@ -181,35 +181,36 @@ describe('managed core inventory', () => {
   })
 })
 
-test('runs the interface generator in an isolated directory', async () => {
+test('generates interfaces for a DLL in a non-ASCII game path', async () => {
   root = await mkdtemp(join(tmpdir(), 'kalamata-coldclient-interfaces-'))
+  const game = join(root, 'Volvy’s Adventure')
+  await mkdir(game)
+  const steamApi = join(game, 'steam_api.dll')
+  await writeFile(steamApi, 'SteamClient020')
   const destination = join(root, 'steam_settings', 'steam_interfaces.txt')
-  const calls: string[][] = []
   const generator = new ColdClientInterfaceGenerator(
-    async (executable, steamApiPath, workingDirectory) => {
-      calls.push([executable, steamApiPath, workingDirectory])
+    async (_executable, steamApiPath, workingDirectory) => {
+      // Emulate the native tool's ASCII argument requirement.
+      if (isAbsolute(steamApiPath) || !/^[\x20-\x7e]+$/u.test(steamApiPath))
+        return { exitCode: 1, stderr: 'Error opening file' }
       await writeFile(
         join(workingDirectory, 'steam_interfaces.txt'),
-        'SteamClient020',
+        await readFile(join(workingDirectory, steamApiPath)),
       )
-      return 0
+      return { exitCode: 0, stderr: '' }
     },
   )
 
   await generator.generate(
     'C:\\gbe\\generate_interfaces_x64.exe',
-    'C:\\game\\steam_api.dll',
+    steamApi,
     join(root, 'temporary'),
     destination,
     new AbortController().signal,
   )
 
-  expect(calls).toHaveLength(1)
-  expect(calls[0]?.slice(0, 2)).toEqual([
-    'C:\\gbe\\generate_interfaces_x64.exe',
-    'C:\\game\\steam_api.dll',
-  ])
   expect(await readFile(destination, 'utf8')).toBe('SteamClient020')
+  expect(await readFile(steamApi, 'utf8')).toBe('SteamClient020')
 })
 
 async function writeCoreFixture(directory: string): Promise<void> {
