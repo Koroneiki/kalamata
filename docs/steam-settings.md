@@ -15,9 +15,16 @@ endpoints without reading a local Steam installation.
   Steam Cloud directories. Apply UFS platform filters, root overrides, and path
   transformations. Use VS26 root and account placeholders, with
   `create_default_dir=0` and `create_specific_dirs=0`.
-- **`configs.main.ini`, `configs.overlay.ini`, `configs.user.ini`:** Explicit
-  VS26-compatible main, overlay, and user defaults. Exclude sample IDs and
-  machine-specific paths from the examples.
+- **INI baseline:** All four INIs use the examples from the active GBE Fork
+  release in Kalamata's user-data cache. Download GBE Fork in **Settings →
+  ColdClient dependencies** before generating. Generation comments out sample
+  IDs and paths and injects DLC, controller settings, Steam Cloud paths, and the
+  app's preferred language.
+- **Assets:** Copy the installed release's account avatars, controller glyphs,
+  Roboto font, and overlay sounds to the same paths used by GSE Tools, including
+  the font and sound license files. Regeneration fills in missing assets and
+  preserves existing replacements. The GBE defaults still leave account avatars
+  and the experimental overlay disabled.
 - **`supported_languages.txt`, `depots.txt`:** One deduplicated Steam language
   token or numeric depot ID per line. Include depots exposed for the app and its
   listed DLC. On a partial DLC refresh, keep the same AppID's known depot IDs

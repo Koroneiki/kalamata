@@ -20,6 +20,7 @@ import type {
 import { ProductInfoService } from './steam/product-info-service.ts'
 import { SteamSession } from './steam/steam-session.ts'
 import { generateSteamSettings } from './steam-settings/generator.ts'
+import type { SteamSettingsDefaults } from './steam-settings/default-output.ts'
 import type { StatsSchemaSource } from './steam-settings/stats-metadata.ts'
 import { networkFetch } from './shared/network-diagnostics.ts'
 import type { BackgroundDownloadCoordinator } from './downloads/background-download-coordinator.ts'
@@ -97,11 +98,13 @@ export class SteamService {
   generateSettings(
     appId: number,
     outputParent: string,
+    defaults: SteamSettingsDefaults,
     readStatsSchema: StatsSchemaSource,
   ) {
     return generateSteamSettings(
       appId,
       outputParent,
+      defaults,
       this.#products,
       this.#session,
       networkFetch,

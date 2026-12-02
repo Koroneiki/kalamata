@@ -11,7 +11,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ArchiveExtractor } from '../../../src/backend/cold-client/archive-extractor.ts'
-import { ColdClientDependencyService } from '../../../src/backend/cold-client/dependency-service.ts'
+import {
+  ColdClientDependencyService,
+  resolveGbeSettingsExamples,
+} from '../../../src/backend/cold-client/dependency-service.ts'
 import { BackgroundDownloadCoordinator } from '../../../src/backend/downloads/background-download-coordinator.ts'
 import { ColdClientMutationMutex } from '../../../src/backend/cold-client/mutation-mutex.ts'
 import type { ColdClientDependencyId } from '../../../src/types/cold-client.ts'
@@ -28,6 +31,10 @@ const gbeFiles = [
   'release/steamclient_experimental/extra_dlls/steamclient_extra_x86.dll',
   'release/steamclient_experimental/extra_dlls/steamclient_extra_x64.dll',
   'release/tools/generate_interfaces/generate_interfaces_x64.exe',
+  'release/steam_settings.EXAMPLE/configs.app.EXAMPLE.ini',
+  'release/steam_settings.EXAMPLE/configs.main.EXAMPLE.ini',
+  'release/steam_settings.EXAMPLE/configs.overlay.EXAMPLE.ini',
+  'release/steam_settings.EXAMPLE/configs.user.EXAMPLE.ini',
 ]
 const gseFiles = [
   'generate_emu_config/generate_emu_config.exe',
@@ -40,6 +47,44 @@ let root: string | undefined
 afterEach(async () => {
   if (root) await removeTemporaryDirectory(root)
   root = undefined
+})
+
+test('Steam settings requires a complete active GBE Fork release from the user-data cache', async () => {
+  const { service, setArtifact } = await createFixture()
+  await expect(resolveGbeSettingsExamples(root!)).rejects.toThrow(
+    'Download GBE Fork',
+  )
+
+  await service.updateDependencies(['gbe'])
+  const first = await resolveGbeSettingsExamples(root!)
+  expect(first).toBe(
+    join(
+      service.artifactDirectory('gbe', 201),
+      'release',
+      'steam_settings.EXAMPLE',
+    ),
+  )
+
+  setArtifact('gbe', 202, 'gbe-two', sha256('gbe-two'))
+  await service.checkForUpdates()
+  await service.updateDependencies(['gbe'])
+  const active = await resolveGbeSettingsExamples(root!)
+  expect(active).toBe(
+    join(
+      service.artifactDirectory('gbe', 202),
+      'release',
+      'steam_settings.EXAMPLE',
+    ),
+  )
+
+  await rm(join(active, 'configs.app.EXAMPLE.ini'))
+  await expect(resolveGbeSettingsExamples(root!)).rejects.toThrow(
+    'Download GBE Fork',
+  )
+  await service.removeDependency('gbe')
+  await expect(resolveGbeSettingsExamples(root!)).rejects.toThrow(
+    'Download GBE Fork',
+  )
 })
 
 test('checks exact release assets without downloading them', async () => {

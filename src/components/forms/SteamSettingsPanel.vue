@@ -13,7 +13,17 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import type { ColdClientDependencyStatus } from '@/types/cold-client'
 import { steamIdStringSchema } from '@/types/schemas'
+
+const props = defineProps<{
+  dependencies?: ColdClientDependencyStatus
+}>()
+const gbeInstalled = computed(() =>
+  props.dependencies?.dependencies.some(
+    (item) => item.dependencyId === 'gbe' && item.currentAssetId !== null,
+  ),
+)
 
 const accountName = ref('')
 const password = ref('')
@@ -83,6 +93,26 @@ const {
 const parsedAppId = computed(() =>
   steamIdStringSchema.safeParse(appId.value.trim()),
 )
+const canGenerate = computed(
+  () =>
+    gbeInstalled.value &&
+    parsedAppId.value.success &&
+    !generating.value &&
+    !changing.value,
+)
+const generationHelp = computed(() => {
+  if (gbeInstalled.value)
+    return 'Choose a folder. Kalamata writes to <folder>/<AppID>/steam_settings.'
+  if (props.dependencies?.supported === false)
+    return 'Generating requires GBE Fork, which can be downloaded in the Windows build.'
+  return 'Download GBE Fork under ColdClient dependencies to generate Steam settings.'
+})
+
+function submitGeneration() {
+  const parsed = parsedAppId.value
+  if (canGenerate.value && parsed.success) generate(parsed.data)
+}
+
 const statsLabels = {
   generated: 'Stats generated.',
   retained: 'Existing stats kept.',
@@ -228,10 +258,7 @@ const statsLabels = {
       </p>
     </div>
     <div class="border-border border-t p-4 sm:p-5">
-      <form
-        class="space-y-2"
-        @submit.prevent="parsedAppId.success && generate(parsedAppId.data)"
-      >
+      <form class="space-y-2" @submit.prevent="submitGeneration">
         <Label for="steam-settings-appid">Steam AppID</Label>
         <div class="flex flex-wrap gap-2">
           <Input
@@ -241,16 +268,12 @@ const statsLabels = {
             inputmode="numeric"
             required
           />
-          <Button
-            type="submit"
-            :disabled="!parsedAppId.success || generating || changing"
-          >
+          <Button type="submit" :disabled="!canGenerate">
             {{ generating ? 'Generating…' : 'Generate steam_settings…' }}
           </Button>
         </div>
         <p class="text-muted-foreground text-xs">
-          Choose a folder. Kalamata writes to
-          <code>&lt;folder&gt;/&lt;AppID&gt;/steam_settings</code>.
+          {{ generationHelp }}
         </p>
       </form>
       <div

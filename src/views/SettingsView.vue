@@ -499,7 +499,7 @@ async function checkApplicationUpdateAgain() {
       />
     </section>
 
-    <SteamSettingsPanel />
+    <SteamSettingsPanel :dependencies="coldClientDependencies" />
 
     <section
       class="border-border bg-card mt-6 overflow-hidden rounded-xl border"

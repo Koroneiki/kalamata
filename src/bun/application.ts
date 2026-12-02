@@ -19,7 +19,9 @@ import { SteamDbHistoryImporter } from './steamdb-history-import.ts'
 import {
   ColdClientDependencyService,
   automaticCheckIntervalMs,
+  resolveGbeSettingsExamples,
 } from '../backend/cold-client/dependency-service.ts'
+import { readSteamSettingsDefaults } from '../backend/steam-settings/default-output.ts'
 import { ColdClientMutationMutex } from '../backend/cold-client/mutation-mutex.ts'
 import { ColdClientOperationCoordinator } from '../backend/cold-client/operation-coordinator.ts'
 import { ColdClientJobQueue } from '../backend/cold-client/job-queue.ts'
@@ -350,6 +352,12 @@ const rpc = BrowserView.defineRPC<AppRpc>({
       },
       async generateSteamSettings({ appId }) {
         if (shutdownStarted) throw new Error('Application is shutting down')
+        // Snapshot the active release before it can be removed or replaced.
+        const defaults = await coldClientMutex.runExclusive(async () =>
+          readSteamSettingsDefaults(
+            await resolveGbeSettingsExamples(Utils.paths.userData),
+          ),
+        )
         const [directory] = await Utils.openFileDialog({
           startingFolder: '',
           allowedFileTypes: '*',
@@ -361,6 +369,7 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         return steam.generateSettings(
           appId,
           join(directory, String(appId)),
+          defaults,
           async (id) => {
             const account = await steamStatsAccount.session()
             if (account) {

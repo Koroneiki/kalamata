@@ -20,15 +20,19 @@ the refresh token in your OS credential store and reuses it on later generations
 
 Enter an AppID and choose a folder. Kalamata writes
 `<folder>/<AppID>/steam_settings`. You can also generate public metadata without
-signing in.
+signing in. Generation requires GBE Fork from **Settings → ColdClient
+dependencies** in the Windows build. The generator uses the installed release's
+INI examples and assets.
 
 For anonymous generation from the terminal:
 
 ```sh
-bun run steam-settings 981750 ./generated/981750
+bun run steam-settings 981750 ./generated/981750 "/path/to/Kalamata/user-data"
 ```
 
-The command writes `steam_settings` inside the given output directory, using
+Use **Open user data folder** in Settings to locate the user-data directory for
+the app channel with GBE Fork installed. The command writes `steam_settings`
+inside the given output directory, using
 public Steam metadata, supported Xbox 360/One Steam Input bindings, and public
 achievements with icons and global unlock rates, plus inventory definitions
 where publicly available. It needs no game installation, Steam credentials, or

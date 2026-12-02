@@ -1,14 +1,23 @@
 import { steamIdStringSchema } from '../../types/schemas.ts'
+import { resolveGbeSettingsExamples } from '../cold-client/dependency-service.ts'
 import { ProductInfoService } from '../steam/product-info-service.ts'
 import { SteamSession } from '../steam/steam-session.ts'
 import { generateSteamSettings } from './generator.ts'
+import { readSteamSettingsDefaults } from './default-output.ts'
 
-const usage = 'Usage: bun run steam-settings <AppID> <output-parent>'
+const usage =
+  'Usage: bun run steam-settings <AppID> <output-parent> <kalamata-user-data>'
 const args = Bun.argv.slice(2)
-const appId = steamIdStringSchema.safeParse(args[0])
+const [rawAppId, outputParent, userData] = args
+const appId = steamIdStringSchema.safeParse(rawAppId)
 if (args.length === 1 && args[0] === '--help') {
   console.log(usage)
-} else if (args.length !== 2 || !appId.success || !args[1]?.trim()) {
+} else if (
+  args.length !== 3 ||
+  !appId.success ||
+  !outputParent?.trim() ||
+  !userData?.trim()
+) {
   console.error(usage)
   process.exitCode = 1
 } else {
@@ -16,7 +25,10 @@ if (args.length === 1 && args[0] === '--help') {
   try {
     const result = await generateSteamSettings(
       appId.data,
-      args[1],
+      outputParent,
+      await readSteamSettingsDefaults(
+        await resolveGbeSettingsExamples(userData),
+      ),
       new ProductInfoService(session),
       session,
     )

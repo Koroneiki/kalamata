@@ -24,10 +24,11 @@ export async function controllerConfigLines(
     const section = savedIniSection(ini ?? '', 'app::controller')
     if (section) return section
   }
+  if (!mapping) return ['[app::controller]']
   return [
     '[app::controller]',
-    `steam_input=${Number(Boolean(mapping?.actionSets.size))}`,
-    `type=${mapping?.type ?? 'XBOX360'}`,
+    `steam_input=${Number(Boolean(mapping.actionSets.size))}`,
+    `type=${mapping.type}`,
   ]
 }
 

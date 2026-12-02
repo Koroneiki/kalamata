@@ -5,6 +5,14 @@ import {
   coldClientDependencyIdSchema,
 } from '../../types/cold-client.ts'
 
+export const gbeSettingsExamplesPath = 'release/steam_settings.EXAMPLE'
+export const gbeSettingsExampleFiles = [
+  'configs.app.EXAMPLE.ini',
+  'configs.main.EXAMPLE.ini',
+  'configs.overlay.EXAMPLE.ini',
+  'configs.user.EXAMPLE.ini',
+] as const
+
 const positiveSafeIntegerSchema = z.number().int().positive().safe()
 const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
 const httpsUrlSchema = z

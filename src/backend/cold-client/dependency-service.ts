@@ -29,6 +29,8 @@ import {
   artifactDescriptorSchema,
   dependencyMetadataSchema,
   emptyDependencyMetadata,
+  gbeSettingsExampleFiles,
+  gbeSettingsExamplesPath,
   githubReleaseSchema,
   parseRemoteArtifact,
 } from './dependency-schema.ts'
@@ -89,6 +91,9 @@ const definitions = {
       'release/steamclient_experimental/extra_dlls/steamclient_extra_x86.dll',
       'release/steamclient_experimental/extra_dlls/steamclient_extra_x64.dll',
       'release/tools/generate_interfaces/generate_interfaces_x64.exe',
+      ...gbeSettingsExampleFiles.map(
+        (name) => `${gbeSettingsExamplesPath}/${name}`,
+      ),
     ],
   },
   gse: {
@@ -132,7 +137,7 @@ export class ColdClientDependencyService {
 
   constructor(userDataRoot: string, options: DependencyServiceOptions = {}) {
     this.root = join(userDataRoot, 'coldclient')
-    this.dependenciesRoot = join(this.root, 'dependencies')
+    this.dependenciesRoot = dependencyCache(userDataRoot)
     this.#metadataPath = join(this.dependenciesRoot, 'metadata.json')
     this.#downloadsRoot = join(this.root, 'downloads')
     this.#stagingRoot = join(this.root, 'staging')
@@ -149,7 +154,7 @@ export class ColdClientDependencyService {
   async initialize(referencedGbeAssetIds: ReadonlySet<number> = new Set()) {
     await mkdir(this.dependenciesRoot, { recursive: true })
     await this.cleanupTemporaryPaths()
-    this.#metadata = await this.loadMetadata()
+    this.#metadata = await readDependencyMetadata(this.#metadataPath)
     await this.cleanupInactiveArtifacts(referencedGbeAssetIds)
     this.#initialized = true
   }
@@ -658,20 +663,6 @@ export class ColdClientDependencyService {
     }
   }
 
-  private async loadMetadata(): Promise<DependencyMetadata> {
-    try {
-      return dependencyMetadataSchema.parse(
-        JSON.parse(await readFile(this.#metadataPath, 'utf8')),
-      )
-    } catch (error) {
-      if (filesystemErrorCode(error) === 'ENOENT')
-        return emptyDependencyMetadata()
-      throw new Error('ColdClient dependency metadata is invalid', {
-        cause: error,
-      })
-    }
-  }
-
   private async validateArtifact(
     dependencyId: ColdClientDependencyId,
     assetId: number,
@@ -743,6 +734,42 @@ export class ColdClientDependencyService {
       throw new Error('ColdClient dependency cache is unavailable')
     }
   }
+}
+
+function dependencyCache(userDataRoot: string) {
+  return join(userDataRoot, 'coldclient', 'dependencies')
+}
+
+async function readDependencyMetadata(
+  path: string,
+): Promise<DependencyMetadata> {
+  try {
+    return dependencyMetadataSchema.parse(
+      JSON.parse(await readFile(path, 'utf8')),
+    )
+  } catch (error) {
+    if (filesystemErrorCode(error) === 'ENOENT')
+      return emptyDependencyMetadata()
+    throw new Error('ColdClient dependency metadata is invalid', {
+      cause: error,
+    })
+  }
+}
+
+// Use the same on-disk active install for the desktop and the read-only CLI.
+export async function resolveGbeSettingsExamples(userDataRoot: string) {
+  const cache = dependencyCache(userDataRoot)
+  const { active } = await readDependencyMetadata(join(cache, 'metadata.json'))
+  const installMessage =
+    'Download GBE Fork in Settings → ColdClient dependencies to generate steam_settings.'
+  if (active.gbe === null) throw new Error(installMessage)
+  const directory = join(cache, 'gbe', String(active.gbe))
+  try {
+    await validateRequiredFiles(directory, definitions.gbe.requiredFiles)
+  } catch (error) {
+    throw new Error(installMessage, { cause: error })
+  }
+  return join(directory, gbeSettingsExamplesPath)
 }
 
 function dependencyState(

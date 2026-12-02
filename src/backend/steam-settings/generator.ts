@@ -31,6 +31,11 @@ import {
   controllerConfigLines,
   writeControllerSettings,
 } from './controller-output.ts'
+import {
+  configFiles,
+  copyDefaultAssets,
+  type SteamSettingsDefaults,
+} from './default-output.ts'
 import { loadInventorySettings } from './inventory-metadata.ts'
 import { publishSteamSettings } from './publication.ts'
 import { readSavedSettingsFile } from './saved-settings.ts'
@@ -40,28 +45,10 @@ import {
   type StatsSchemaSource,
 } from './stats-metadata.ts'
 
-// Explicit defaults from the VS26 examples, without sample paths or user IDs.
-const mainDefaults = `[main::general]
-new_app_ticket=1
-gc_token=1
-block_unknown_clients=0
-
-[main::connectivity]
-disable_lan_only=0
-disable_networking=0
-listen_port=47584
-offline=0
-`
-const overlayDefaults = `[overlay::general]
-enable_experimental_overlay=0
-
-[overlay::hotkeys]
-key_combo=shift + tab
-`
-
 export async function generateSteamSettings(
   appIdInput: number,
   outputParent: string,
+  defaults: SteamSettingsDefaults,
   products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>,
   session: Pick<SteamSession, 'getClient'>,
   fetcher: Fetcher = networkFetch,
@@ -73,6 +60,7 @@ export async function generateSteamSettings(
       appId,
       next,
       destination,
+      defaults,
       products,
       session,
       fetcher,
@@ -85,6 +73,7 @@ async function generateStagedSettings(
   appId: number,
   next: string,
   steamSettingsDirectory: string,
+  defaults: SteamSettingsDefaults,
   products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>,
   session: Pick<SteamSession, 'getClient'>,
   fetcher: Fetcher,
@@ -104,36 +93,20 @@ async function generateStagedSettings(
   const dlcSettings = await buildDlcSettings(product, dlc, existing)
   const appBranches = branches(metadata)
   const cloud = cloudDirectories(metadata.ufs)
-  const appIni = [
-    ['[app::general]', 'is_beta_branch=0', 'branch_name=public'],
-    ['[app::dlcs]', 'unlock_all=0', ...dlcSettings.entries],
-    await controllerConfigLines(controller.mapping, existing),
-    [
-      '[app::cloud_save::general]',
-      'create_default_dir=0',
-      'create_specific_dirs=0',
-    ],
-    ...cloud,
-  ]
-    .map(linesFile)
-    .join('\n')
   const language = languages.includes('english')
     ? 'english'
     : (languages[0] ?? 'english')
-  const userIni = `[user::general]
-account_name=gse orca
-language=${language}
-ip_country=US
-
-[user::saves]
-saves_folder_name=GSE Saves
-`
   const required = new Map([
     ['steam_appid.txt', `${appId}\n`],
-    ['configs.app.ini', appIni],
-    ['configs.main.ini', mainDefaults],
-    ['configs.overlay.ini', overlayDefaults],
-    ['configs.user.ini', userIni],
+    ...configFiles(
+      defaults,
+      [
+        ['[app::dlcs]', ...dlcSettings.entries],
+        await controllerConfigLines(controller.mapping, existing),
+        ...cloud,
+      ],
+      language,
+    ),
   ])
   const files = new Map(required)
   if (languages.length)
@@ -151,6 +124,7 @@ saves_folder_name=GSE Saves
   })
 
   await stageSettings(next, existing, {
+    defaults,
     files,
     required,
     actionSets: controller.mapping?.actionSets,
@@ -180,6 +154,7 @@ async function stageSettings(
   next: string,
   existing: string | undefined,
   settings: {
+    defaults: SteamSettingsDefaults
     files: ReadonlyMap<string, string>
     required: ReadonlyMap<string, string>
     actionSets: ReadonlyMap<string, string> | undefined
@@ -206,6 +181,7 @@ async function stageSettings(
   }
   if (settings.actionSets)
     await writeControllerSettings(next, settings.actionSets)
+  await copyDefaultAssets(next, settings.defaults)
   for (const [path, expected] of settings.required) {
     if ((await readFile(join(next, path), 'utf8')) !== expected)
       throw new Error(`Staged steam_settings has invalid ${path}`)
