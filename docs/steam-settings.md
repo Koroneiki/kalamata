@@ -45,7 +45,8 @@ page and its embedded `schema_v2` data for the live list. Validate the AppID and
 reject duplicate identifiers.
 
 - `displayName` and `description` are strings or maps keyed by Steam language
-  tokens. Merge translations by API ID from localized Community pages. VS26
+  tokens. Merge translations from the signed-in stats schema by exact API ID
+  and use the fresh English Community text when available. VS26
   falls back to English, then another available language,
   then the `token` value.
 - `hidden` is `0` or `1`; VS26 also accepts `"0"` and `"1"`.
@@ -87,16 +88,17 @@ and [Achievements' Community parser][community] for reference.
   of Us Part II Remastered, Cat Quest III, or Portal 2. Steam's
   [documented stats API][steam-stats] omits stat types and can lose defaults.
   The terminal command stays anonymous. Both entry points preserve existing
-  `stats.json` and the progress rules of matching achievement API names when
-  the schema is unavailable. See the [VS26 stats reader][stats-reader] for the
-  output contract.
+  `stats.json` and the progress rules and translations of matching achievement
+  API names when the schema is unavailable. See the [VS26 stats
+  reader][stats-reader] for the output contract.
 - **`items.json`:** Optional inventory definitions keyed by Steam item
   definition ID, with item attributes in the VS26 format. Inventory uses a
-  separate source from product info and stats: [GSE's successor][inventory]
-  resolves an item-definition digest with `Inventory.GetItemDefMeta` and then
-  fetches `GetItemDefArchive`. `default_items.json` is a separate, optional
-  starting inventory; use the VS26 example's instance entries with `definition`
-  and `quantity`. A definition catalog does not grant those items by default.
+  separate source from product info and stats: like [GSE's successor][inventory],
+  Kalamata resolves an item-definition digest with `Inventory.GetItemDefMeta`
+  and then fetches `GetItemDefArchive`, using the anonymous session. If no
+  catalog is available, retain an existing `items.json` for the same AppID.
+  `default_items.json` is a separate starting inventory, which Kalamata
+  leaves to the user.
 
 ## Publication and validation
 

@@ -95,8 +95,8 @@ const statsLabels = {
     <div class="p-4 sm:p-5">
       <h2 class="text-sm font-medium">Steam settings</h2>
       <p class="text-muted-foreground mt-1 text-sm">
-        Sign in once to fetch typed stats and achievement progress. Public
-        metadata is available without signing in.
+        Sign in once to fetch typed stats, achievement progress, and translated
+        achievement text. Public metadata is available without signing in.
       </p>
     </div>
     <div class="border-border border-t p-4 sm:p-5">

@@ -18,4 +18,10 @@ declare module 'steam-user/protobufs/generated/_load.js' {
       options: { longs: StringConstructor },
     ): UserStatsResponse
   }
+  export const CInventory_GetItemDefMeta_Request: {
+    encode(message: { appid: number }): { finish(): Uint8Array }
+  }
+  export const CInventory_GetItemDefMeta_Response: {
+    decode(bytes: Buffer): { digest?: string }
+  }
 }

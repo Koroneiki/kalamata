@@ -17,7 +17,7 @@ import { generateSteamSettings } from '../../src/backend/steam-settings/generato
 import { ProductInfoService } from '../../src/backend/steam/product-info-service.ts'
 import type { ProductInfo } from '../../src/backend/steam/types.ts'
 
-test('generates published metadata and preserves the previous output for an unknown AppID', async () => {
+test('generates published metadata and retains inventory when a refresh fails', async () => {
   const apps = new Map([
     [
       100,
@@ -67,6 +67,8 @@ test('generates published metadata and preserves the previous output for an unkn
     [300, { common: { name: 'Second add-on' } }],
     [400, { common: { name: 'Sparse tool' } }],
   ])
+  let catalogAvailable = true
+  let catalogAppId = 100
   const session = {
     getClient: async () =>
       ({
@@ -84,7 +86,23 @@ test('generates published metadata and preserves the previous output for an unkn
           unknownPackages: [],
         }),
         getPublishedFileDetails: async () => ({ files: {} }),
+        _send: (
+          _header: unknown,
+          _body: unknown,
+          reply: (body: { toBuffer(): Buffer }, header: object) => void,
+        ) =>
+          reply(
+            { toBuffer: () => Buffer.from('\x12\x04test') },
+            { msg: 147, proto: { eresult: catalogAvailable ? 1 : 15 } },
+          ),
       }) as never,
+  }
+  const fetcher: Fetcher = async (input, init) => {
+    if (new URL(String(input)).pathname.includes('GetItemDefArchive'))
+      return new Response(
+        `${JSON.stringify([{ appid: catalogAppId, itemdefid: '12', tradable: false, value: 3 }])}\0`,
+      )
+    return emptyAchievements(input, init)
   }
   const products = new ProductInfoService(session)
   const root = await mkdtemp(join(tmpdir(), 'kalamata-steam-settings-'))
@@ -94,7 +112,7 @@ test('generates published metadata and preserves the previous output for an unkn
       root,
       products,
       session,
-      emptyAchievements,
+      fetcher,
     )
     const read = (file: string) =>
       readFile(join(steamSettingsDirectory, file), 'utf8')
@@ -120,13 +138,32 @@ test('generates published metadata and preserves the previous output for an unkn
     expect(warnings).toHaveLength(1)
     expect(await readdir(steamSettingsDirectory)).not.toContain('controller')
 
+    const items = await read('items.json')
+    expect(JSON.parse(items)).toEqual({
+      '12': { appid: '100', itemdefid: '12', tradable: 'false', value: '3' },
+    })
+    expect(await readdir(steamSettingsDirectory)).not.toContain(
+      'default_items.json',
+    )
+    catalogAppId = 400
+    const refresh = await generateSteamSettings(
+      100,
+      root,
+      products,
+      session,
+      fetcher,
+    )
+    expect(refresh.warnings.join('\n')).toContain('does not match AppID 100')
+    expect(await read('items.json')).toBe(items)
+
     await expect(
       generateSteamSettings(999, root, products, session),
     ).rejects.toThrow('999')
     expect(await read('steam_appid.txt')).toBe('100\n')
     expect(await read('configs.app.ini')).toBe(app)
 
-    await generateSteamSettings(400, root, products, session, emptyAchievements)
+    catalogAvailable = false
+    await generateSteamSettings(400, root, products, session, fetcher)
     expect(await read('steam_appid.txt')).toBe('400\n')
     expect((await readdir(steamSettingsDirectory)).sort()).toEqual([
       'configs.app.ini',
@@ -288,7 +325,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
   }
 })
 
-test('generates typed stats and progress, retaining both across a failed schema refresh', async () => {
+test('generates typed stats, progress, and translations and retains them on schema failure', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-stats-'))
   const appId = 620
   const products = {
@@ -310,17 +347,21 @@ test('generates typed stats and progress, retaining both across a failed schema 
   }
   const requestedNames: string[] = []
   let totalsAvailable = true
+  let communityAvailable = true
   let title = 'Original title'
   const fetcher: Fetcher = async (input) => {
     const url = new URL(String(input))
     if (url.hostname === 'steamcommunity.com') {
+      if (!communityAvailable) return new Response(null, { status: 503 })
       return achievementPage(appId, [
         [
           {
             api_name: 'ACH_MEASURE',
             name: title,
+            description: 'Public description',
             hidden: false,
           },
+          { api_name: 'ACH_PLAIN', name: 'No progress', hidden: false },
         ],
       ])
     }
@@ -381,6 +422,16 @@ test('generates typed stats and progress, retaining both across a failed schema 
           '0',
           field('name', 'ACH_MEASURE'),
           node(
+            'display',
+            node(
+              'name',
+              field('english', 'Older title'),
+              field('german', 'Erfolg'),
+              field('token', 'ACH_TITLE'),
+            ),
+            node('desc', field('german', 'Über den Erfolg')),
+          ),
+          node(
             'progress',
             field('min_val', '0'),
             field('max_val', '42'),
@@ -390,6 +441,11 @@ test('generates typed stats and progress, retaining both across a failed schema 
               field('operand1', 'Exact.Stat_INT'),
             ),
           ),
+        ),
+        node(
+          '1',
+          field('name', 'ACH_PLAIN'),
+          node('display', node('name', field('german', 'Ohne Fortschritt'))),
         ),
       ),
     ),
@@ -434,7 +490,19 @@ test('generates typed stats and progress, retaining both across a failed schema 
       value: { operation: 'statvalue', operand1: 'Exact.Stat_INT' },
     }
     expect(await readAchievements()).toMatchObject([
-      { name: 'ACH_MEASURE', progress },
+      {
+        name: 'ACH_MEASURE',
+        displayName: { english: title, german: 'Erfolg', token: 'ACH_TITLE' },
+        description: {
+          english: 'Public description',
+          german: 'Über den Erfolg',
+        },
+        progress,
+      },
+      {
+        name: 'ACH_PLAIN',
+        displayName: { english: 'No progress', german: 'Ohne Fortschritt' },
+      },
     ])
 
     schemaFailed = true
@@ -442,7 +510,8 @@ test('generates typed stats and progress, retaining both across a failed schema 
     expect((await generate()).stats).toBe('retained')
     expect(await readFile(output, 'utf8')).toBe(typed)
     expect(await readAchievements()).toMatchObject([
-      { displayName: title, progress },
+      { displayName: { english: title, german: 'Erfolg' }, progress },
+      { displayName: { english: 'No progress', german: 'Ohne Fortschritt' } },
     ])
 
     schemaFailed = false
@@ -458,6 +527,13 @@ test('generates typed stats and progress, retaining both across a failed schema 
     expect(await readFile(output, 'utf8')).toBe(typed)
 
     schema = validSchema
+    communityAvailable = false
+    await generate()
+    expect(await readAchievements()).toMatchObject([
+      { displayName: { english: title, german: 'Erfolg' }, progress },
+      { displayName: { english: 'No progress', german: 'Ohne Fortschritt' } },
+    ])
+    communityAvailable = true
     totalsAvailable = false
     const withoutTotals = await generate()
     expect(withoutTotals.warnings).toContain(

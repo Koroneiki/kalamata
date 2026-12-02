@@ -1,6 +1,7 @@
 import { getByteLength, parse } from 'binarykvparser'
 import { z } from 'zod'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
+import { achievementTranslations } from './achievement-metadata.ts'
 import { fetchSteamFile } from './steam-fetch.ts'
 
 export type StatsSchemaSource = (appId: number) => Promise<Buffer | undefined>
@@ -16,7 +17,7 @@ interface StatDefinition {
 interface SteamStats {
   definitions: StatDefinition[]
   aggregated: StatDefinition[]
-  progress: ReadonlyMap<string, AchievementProgress>
+  achievements: SchemaAchievements
 }
 
 const statTypes = new Map<string, StatType | 'achievement'>([
@@ -51,11 +52,21 @@ const achievementProgress = z.object({
   max_val: decimal,
   value: z.object({ operation: z.literal('statvalue'), operand1: statName }),
 })
-type AchievementProgress = z.infer<typeof achievementProgress>
 const achievementBit = z.object({
   name: statName,
-  progress: achievementProgress,
+  progress: achievementProgress.optional().catch(undefined),
+  display: z
+    .object({
+      name: achievementTranslations.optional().catch(undefined),
+      desc: achievementTranslations.optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
 })
+export type SchemaAchievements = ReadonlyMap<
+  string,
+  z.infer<typeof achievementBit>
+>
 const statEntry = z.object({
   type: wireNumber
     .transform((value) => statTypes.get(value))
@@ -106,7 +117,8 @@ export async function loadStatsSettings(
     warnings.push(`Steam stats schema unavailable: ${reason}`)
     return { warnings }
   }
-  if (!stats.definitions.length) return { warnings, progress: stats.progress }
+  if (!stats.definitions.length)
+    return { warnings, achievements: stats.achievements }
 
   const totals = await loadGlobalTotals(
     appId,
@@ -123,7 +135,7 @@ export async function loadStatsSettings(
   return {
     // Match the Windows GSE writer's property order and line endings.
     json: JSON.stringify(entries, null, 2).replaceAll('\n', '\r\n'),
-    progress: stats.progress,
+    achievements: stats.achievements,
     warnings,
   }
 }
@@ -152,27 +164,29 @@ function parseStatsSchema(appId: number, binary: Buffer): SteamStats {
   return {
     definitions,
     aggregated,
-    progress: parseProgress(entries, exactNames),
+    achievements: parseAchievementBits(entries, exactNames),
   }
 }
 
-function parseProgress(
+function parseAchievementBits(
   entries: z.infer<typeof statEntry>[],
   stats: ReadonlySet<string>,
 ) {
-  const progress = new Map<string, AchievementProgress>()
+  const achievements = new Map<string, z.infer<typeof achievementBit>>()
   for (const entry of entries) {
     if (entry.type !== 'achievement' || !entry.bits) continue
     for (const bit of Object.values(entry.bits)) {
-      const achievement = achievementBit.safeParse(bit)
+      const achievement = achievementBit.safeParse(bit).data
+      if (!achievement) continue
       if (
-        achievement.success &&
-        stats.has(achievement.data.progress.value.operand1)
+        achievement.progress &&
+        !stats.has(achievement.progress.value.operand1)
       )
-        progress.set(achievement.data.name, achievement.data.progress)
+        achievement.progress = undefined
+      achievements.set(achievement.name, achievement)
     }
   }
-  return progress
+  return achievements
 }
 
 function readStatEntries(appId: number, input: Buffer) {

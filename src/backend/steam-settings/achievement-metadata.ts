@@ -68,6 +68,10 @@ export interface AchievementFiles {
   images: ReadonlyMap<string, Uint8Array>
 }
 
+export const achievementTranslations = z
+  .record(z.string(), z.string())
+  .refine((translations) => Object.keys(translations).length > 0)
+
 export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
   const warnings: string[] = []
   let files: AchievementFiles | undefined

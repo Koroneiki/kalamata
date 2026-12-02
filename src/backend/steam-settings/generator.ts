@@ -8,6 +8,7 @@ import type { SteamSession } from '../steam/steam-session.ts'
 import {
   type AchievementFiles,
   achievementImagesPath,
+  achievementTranslations,
   loadAchievementSettings,
 } from './achievement-metadata.ts'
 import {
@@ -21,8 +22,13 @@ import {
 import { cloudDirectories } from './cloud-directories.ts'
 import { loadControllerSettings } from './controller-metadata.ts'
 import { writeControllerSettings } from './controller-output.ts'
+import { loadInventorySettings } from './inventory-metadata.ts'
 import { publishSteamSettings } from './publication.ts'
-import { loadStatsSettings, type StatsSchemaSource } from './stats-metadata.ts'
+import {
+  loadStatsSettings,
+  type SchemaAchievements,
+  type StatsSchemaSource,
+} from './stats-metadata.ts'
 
 // Explicit defaults from the VS26 examples, without sample paths or user IDs.
 const mainDefaults = `[main::general]
@@ -76,11 +82,12 @@ async function generateStagedSettings(
 ) {
   const product = await products.getProductInfo(appId)
   const metadata = parseAppMetadata(product)
-  const [dlc, controller, achievements, stats] = await Promise.all([
+  const [dlc, controller, achievements, stats, inventory] = await Promise.all([
     products.getListedDlcInfo(product, linkedDlcAppIds(metadata, appId)),
     loadControllerSettings(metadata, session, fetcher),
     loadAchievementSettings(appId, fetcher),
     loadStatsSettings(appId, readStatsSchema, fetcher),
+    loadInventorySettings(appId, session, fetcher),
   ])
   const languages = supportedLanguages(metadata)
   const appDepots = depotIds([product, ...dlc.dlcProducts])
@@ -127,14 +134,20 @@ saves_folder_name=GSE Saves
   if (appDepots.length) files.set('depots.txt', linesFile(appDepots))
   if (appBranches.length)
     files.set('branches.json', `${JSON.stringify(appBranches, null, 2)}\n`)
-  if (stats.json) files.set('stats.json', stats.json)
+  // Only stage refreshed catalogs; absent ones are kept during publication.
+  Object.entries({
+    'stats.json': stats.json,
+    'items.json': inventory.json,
+  }).forEach(([filename, content]) => {
+    if (content !== undefined) files.set(filename, content)
+  })
 
   await stageSettings(next, steamSettingsDirectory, {
     files,
     required,
     actionSets: controller.actionSets,
     achievements: achievements.files,
-    progress: stats.progress,
+    schemaAchievements: stats.achievements,
   })
   return {
     steamSettingsDirectory,
@@ -149,6 +162,7 @@ saves_folder_name=GSE Saves
       ...controller.warnings,
       ...achievements.warnings,
       ...stats.warnings,
+      ...inventory.warnings,
     ],
   }
 }
@@ -161,7 +175,7 @@ async function stageSettings(
     required: ReadonlyMap<string, string>
     actionSets: ReadonlyMap<string, string>
     achievements: AchievementFiles | null | undefined
-    progress: ReadonlyMap<string, unknown> | undefined
+    schemaAchievements: SchemaAchievements | undefined
   },
 ) {
   for (const [path, content] of settings.files)
@@ -170,24 +184,12 @@ async function stageSettings(
     existing,
     settings.files.get('steam_appid.txt')?.trim(),
   )
-  let replaceAchievementJson = settings.achievements !== undefined
-  if (settings.achievements) {
-    const progress =
-      settings.progress ??
-      (sameApp ? await readSavedProgress(existing) : undefined)
-    await writeAchievements(next, settings.achievements, progress)
-  } else if (
-    settings.achievements === undefined &&
-    settings.progress &&
-    sameApp
-  ) {
-    // Public metadata failed, but the schema can still refresh the cached rows.
-    const saved = await readSavedAchievements(existing)
-    if (saved) {
-      await writeAchievementRows(next, saved, settings.progress)
-      replaceAchievementJson = true
-    }
-  }
+  const replaceAchievementJson = await stageAchievements(
+    next,
+    sameApp ? existing : undefined,
+    settings.achievements,
+    settings.schemaAchievements,
+  )
   if (sameApp) {
     await preserveUnreplacedFiles(
       existing,
@@ -204,54 +206,123 @@ async function stageSettings(
   }
 }
 
-async function writeAchievements(
+async function stageAchievements(
   next: string,
-  { images, entries }: AchievementFiles,
-  progress: ReadonlyMap<string, unknown> | undefined,
+  existing: string | undefined,
+  files: AchievementFiles | null | undefined,
+  schema: SchemaAchievements | undefined,
 ) {
-  if (images.size) {
-    const directory = join(next, achievementImagesPath)
-    await mkdir(directory, { recursive: true })
-    for (const [filename, content] of images)
-      await writeFile(join(directory, filename), content, { flag: 'wx' })
-  }
-  await writeAchievementRows(next, entries, progress)
-}
-
-async function writeAchievementRows(
-  next: string,
-  entries: ReadonlyArray<{ name: string }>,
-  progress: ReadonlyMap<string, unknown> | undefined,
-) {
-  const merged = entries.map((entry) => ({
-    ...entry,
-    progress: progress?.get(entry.name),
-  }))
+  if (files === null) return true
+  if (!files && !schema) return false
+  const saved = existing ? await readSavedAchievements(existing) : undefined
+  // The signed-in schema can still enrich saved rows if the public refresh failed.
+  const merged = files
+    ? files.entries.map((entry) =>
+        mergeAchievement(entry, schema, saved?.get(entry.name), entry),
+      )
+    : saved &&
+      Array.from(saved.values(), (entry) =>
+        mergeAchievement(entry, schema, entry),
+      )
+  if (!merged) return false
+  await writeAchievementImages(next, files?.images)
   await writeFile(
     join(next, 'achievements.json'),
     `${JSON.stringify(merged, null, 2)}\n`,
     { flag: 'wx' },
   )
+  return true
 }
 
-const savedAchievements = z.array(
-  z.looseObject({ name: z.string(), progress: z.unknown().optional() }),
-)
+function mergeAchievement(
+  entry: { name: string },
+  schema: SchemaAchievements | undefined,
+  saved: z.infer<typeof savedAchievement> | undefined,
+  community?: AchievementFiles['entries'][number],
+) {
+  const { display, progress } = schema?.get(entry.name) ?? {}
+  const { name: localizedName, desc: localizedDescription } = display ?? {}
+  const { displayName, description } = community ?? {}
+  return {
+    ...entry,
+    displayName: mergeAchievementText(
+      displayName,
+      localizedName,
+      saved?.displayName,
+    ),
+    description: mergeAchievementText(
+      description,
+      localizedDescription,
+      saved?.description,
+    ),
+    progress: schema ? progress : saved?.progress,
+  }
+}
+
+async function writeAchievementImages(
+  next: string,
+  images: AchievementFiles['images'] | undefined,
+) {
+  if (!images?.size) return
+  const directory = join(next, achievementImagesPath)
+  await mkdir(directory, { recursive: true })
+  for (const [filename, content] of images)
+    await writeFile(join(directory, filename), content, { flag: 'wx' })
+}
+
+function mergeAchievementText(
+  english: string | undefined,
+  localized: Record<string, string> | undefined,
+  saved: SavedAchievementText | undefined,
+) {
+  const translations = localized ?? saved?.translations
+  const title = english ?? saved?.english
+  if (!translations) return title
+  if (title === undefined) return translations
+  // Prefer Community's English text, including the last known text on a failed refresh.
+  return { ...translations, [englishLocaleKey(translations)]: title }
+}
+
+function englishLocaleKey(translations: Record<string, string>) {
+  return (
+    Object.keys(translations).find((key) => key.toLowerCase() === 'english') ??
+    'english'
+  )
+}
+
+interface SavedAchievementText {
+  english?: string
+  translations?: Record<string, string>
+}
+
+const savedText = z
+  .union([
+    z.string().transform((english): SavedAchievementText => ({ english })),
+    achievementTranslations.transform((translations): SavedAchievementText => ({
+      english: translations[englishLocaleKey(translations)],
+      translations,
+    })),
+  ])
+  .optional()
+  .catch(undefined)
+const savedAchievement = z.looseObject({
+  name: z.string(),
+  displayName: savedText,
+  description: savedText,
+  progress: z.unknown().optional(),
+})
+const savedAchievements = z.array(savedAchievement)
 
 async function readSavedAchievements(existing: string) {
   const path = join(existing, 'achievements.json')
   if (!(await lstat(path, { throwIfNoEntry: false }))?.isFile()) return
   const json = await readFile(path, 'utf8')
   try {
-    return savedAchievements.safeParse(JSON.parse(json)).data
+    const entries = savedAchievements.safeParse(JSON.parse(json)).data
+    if (entries) return new Map(entries.map((entry) => [entry.name, entry]))
   } catch {
     return undefined
   }
-}
-
-async function readSavedProgress(existing: string) {
-  const entries = await readSavedAchievements(existing)
-  return new Map(entries?.map(({ name, progress }) => [name, progress]))
 }
 
 async function matchesAppId(existing: string, appId: string | undefined) {
