@@ -6,6 +6,7 @@ import {
 import { z } from 'zod'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
 import type { SteamSession } from '../steam/steam-session.ts'
+import { requestSteamJob } from '../steam/steam-job.ts'
 import { fetchSteamFile } from './steam-fetch.ts'
 
 const serviceMethodResponse = 147
@@ -86,51 +87,30 @@ async function inventoryDigest(
   appId: number,
   client: Awaited<ReturnType<SteamSession['getClient']>>,
 ) {
-  // steam-user 5.3 includes the messages but does not register this unified method.
-  if (!('_send' in client) || !(client._send instanceof Function))
-    throw new Error('Steam client does not support inventory requests')
-
   const payload = CInventory_GetItemDefMeta_Request.encode({
     appid: appId,
   }).finish()
-  const response = Promise.withResolvers<string | undefined>()
-  const deadline = setTimeout(
-    () => response.reject(new Error('Inventory metadata request timed out')),
-    inventoryMetaTimeoutMs,
-  )
-  try {
-    client._send(
-      {
+  return requestSteamJob(
+    client,
+    {
+      header: {
         msg: serviceMethodCallFromClient,
         proto: { target_job_name: 'Inventory.GetItemDefMeta#1' },
       },
-      Buffer.from(payload),
-      (
-        body: { toBuffer(): Buffer },
-        header: { msg: number; proto?: { eresult?: number } },
-      ) => {
-        try {
-          if (header.msg !== serviceMethodResponse)
-            throw new Error('Unexpected inventory metadata response')
-          const result = header.proto?.eresult
-          // Steam also uses AccessDenied for apps without a public catalog.
-          if (result === EResult.AccessDenied)
-            return response.resolve(undefined)
-          if (result !== EResult.OK)
-            throw new Error(
-              `Inventory metadata request failed (result ${result ?? 'unknown'})`,
-            )
-          response.resolve(
-            CInventory_GetItemDefMeta_Response.decode(body.toBuffer()).digest ||
-              undefined,
-          )
-        } catch (error) {
-          response.reject(error)
-        }
-      },
-    )
-    return await response.promise
-  } finally {
-    clearTimeout(deadline)
-  }
+      payload,
+      timeoutMs: inventoryMetaTimeoutMs,
+    },
+    (body, header) => {
+      if (header.msg !== serviceMethodResponse)
+        throw new Error('Unexpected inventory metadata response')
+      const result = header.proto?.eresult
+      // Steam also uses AccessDenied for apps without a public catalog.
+      if (result === EResult.AccessDenied) return
+      if (result !== EResult.OK)
+        throw new Error(
+          `Inventory metadata request failed (result ${result ?? 'unknown'})`,
+        )
+      return CInventory_GetItemDefMeta_Response.decode(body).digest || undefined
+    },
+  )
 }

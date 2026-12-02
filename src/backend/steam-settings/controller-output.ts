@@ -9,6 +9,7 @@ import {
 } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { filenameKey } from './controller-filenames.ts'
 import type { ControllerMapping } from './controller-metadata.ts'
 import { readSavedSettingsFile, savedIniSection } from './saved-settings.ts'
 
@@ -42,17 +43,17 @@ export async function writeControllerSettings(
 
   const manifest = join(next, '.kalamata-controller.json')
   const owned = await readOwnership(manifest)
+  const hashes = new Map<string, string>()
   const occupied = entry
-    ? await removeGeneratedBindings(directory, owned)
+    ? await reconcileBindings(directory, owned, actionSets, hashes)
     : new Set<string>()
-  const files = [...actionSets].filter(
-    ([name]) => !occupied.has(filenameKey(name)),
-  )
-  if (files.length) {
-    await mkdir(directory, { recursive: true })
-    for (const [name, content] of files)
-      await writeFile(join(directory, name), content, { flag: 'wx' })
-    const hashes = files.map(([name, content]) => [name, hash(content)])
+  if (!entry && actionSets.size) await mkdir(directory)
+  for (const [name, content] of actionSets) {
+    if (occupied.has(filenameKey(name))) continue
+    await writeFile(join(directory, name), content, { flag: 'wx' })
+    hashes.set(name, hash(content))
+  }
+  if (hashes.size) {
     await writeFile(
       manifest,
       `${JSON.stringify(Object.fromEntries(hashes))}\n`,
@@ -78,9 +79,11 @@ async function readOwnership(manifest: string) {
   return new Map<string, string>()
 }
 
-async function removeGeneratedBindings(
+async function reconcileBindings(
   directory: string,
   owned: ReadonlyMap<string, string>,
+  actionSets: ReadonlyMap<string, string>,
+  hashes: Map<string, string>,
 ) {
   const occupied = new Set<string>()
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -91,17 +94,19 @@ async function removeGeneratedBindings(
       entry.isFile() &&
       previousHash &&
       hash(await readFile(path)) === previousHash
-    )
-      await rm(path)
-    else occupied.add(filenameKey(entry.name))
+    ) {
+      const content = actionSets.get(entry.name)
+      if (content === undefined || hash(content) !== previousHash) {
+        await rm(path)
+        continue
+      }
+      hashes.set(entry.name, previousHash)
+    }
+    occupied.add(filenameKey(entry.name))
   }
   return occupied
 }
 
 function hash(content: string | Buffer) {
   return createHash('sha256').update(content).digest('hex')
-}
-
-function filenameKey(name: string) {
-  return name.toLowerCase().normalize('NFC')
 }

@@ -10,6 +10,8 @@ import { z } from 'zod'
 import { EResult } from 'steam-session'
 import { networkFetch } from '../shared/network-diagnostics.ts'
 import { fetchSteamFile } from '../steam-settings/steam-fetch.ts'
+import { parseStatsSchema } from '../steam-settings/stats-metadata.ts'
+import { requestSteamJob, SteamJobTimeoutError } from './steam-job.ts'
 import { createSteamUser } from './steam-session.ts'
 import { loadTopOwners, parseTopOwnerIds } from './top-owners.ts'
 
@@ -18,33 +20,34 @@ const clientGetUserStats = 818
 const clientGetUserStatsResponse = 819
 const ownerRequestTimeoutMs = 5_000 // GSE's per-owner wait for this message.
 const steamStatsTimeoutMs = 30_000 // Same network budget as public metadata.
-const steamError = z.object({ eresult: z.number() })
-const rejectedLogonResults = new Set<number>([
-  EResult.InvalidPassword,
-  EResult.AccessDenied,
-  EResult.Revoked,
-  EResult.Expired,
-  EResult.InvalidSignature,
-])
+const rejectedLogonError = z.object({
+  eresult: z.literal([
+    EResult.InvalidPassword,
+    EResult.AccessDenied,
+    EResult.Revoked,
+    EResult.Expired,
+    EResult.InvalidSignature,
+  ]),
+})
 
 export async function fetchSignedInStatsSchema(
   appId: number,
   refreshToken: string,
   sessionSignal: AbortSignal,
-): Promise<Buffer> {
-  let schema: Buffer | undefined
-  try {
-    schema = await requestStatsSchema(appId, refreshToken, sessionSignal)
-  } catch (error) {
+) {
+  const schema = await requestStatsSchema(
+    appId,
+    refreshToken,
+    sessionSignal,
+  ).catch((error) => {
     if (sessionSignal.aborted)
       throw new Error('The saved Steam session was closed.')
-    const result = steamError.safeParse(error).data?.eresult ?? EResult.Fail
-    if (rejectedLogonResults.has(result))
+    if (rejectedLogonError.safeParse(error).success)
       throw new Error(
         'Steam rejected the saved session. Sign out and sign in again.',
       )
     throw new Error('Could not retrieve the stats schema from Steam.')
-  }
+  })
   if (!schema)
     throw new Error('Steam did not expose a stats schema for this game.')
   return schema
@@ -70,17 +73,7 @@ async function requestStatsSchema(
     if (ownSchema) return ownSchema
 
     // Like GSE, fall back to public owner candidates when the account hasn't played the game.
-    const owners = await findPublicOwners(appId, signal)
-    const ownerSearch = AbortSignal.any([
-      signal,
-      AbortSignal.timeout(steamStatsTimeoutMs),
-    ])
-    owners.delete(steamId)
-    for (const owner of owners) {
-      const schema = await requestOwnerSchema(client, appId, owner, ownerSearch)
-      if (schema) return schema
-    }
-    return undefined
+    return await requestPublicOwnerSchema(client, appId, steamId, signal)
   } finally {
     client.logOff()
   }
@@ -100,46 +93,74 @@ async function logOn(
   await loggedOn
 }
 
-async function findPublicOwners(appId: number, signal: AbortSignal) {
-  const [owners, reviewers] = await Promise.all([
-    loadTopOwners(signal)
-      .then(parseTopOwnerIds)
-      .catch(() => []),
-    fetchSteamFile(
+async function requestPublicOwnerSchema(
+  client: SteamUser,
+  appId: number,
+  steamId: string,
+  signal: AbortSignal,
+) {
+  const lookup = new AbortController()
+  const lookupSignal = AbortSignal.any([signal, lookup.signal])
+  const topOwners = loadTopOwners(lookupSignal)
+    .then(parseTopOwnerIds)
+    .catch(() => [])
+  try {
+    const reviewers = new Set(await loadReviewers(appId, lookupSignal))
+    reviewers.delete(steamId)
+    const seen = new Set([steamId, ...reviewers])
+    const otherOwners = topOwners.then((owners) =>
+      owners.filter((owner) => !seen.has(owner)),
+    )
+    const ownerSearch = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(steamStatsTimeoutMs),
+    ])
+    for (const batch of [reviewers, otherOwners]) {
+      for (const owner of await batch) {
+        const schema = await requestOwnerSchema(
+          client,
+          appId,
+          owner,
+          ownerSearch,
+        )
+        if (schema) return schema
+      }
+    }
+    signal.throwIfAborted()
+  } finally {
+    lookup.abort()
+  }
+}
+
+async function loadReviewers(appId: number, signal: AbortSignal) {
+  try {
+    const response = await fetchSteamFile(
       networkFetch,
       `https://steamcommunity.com/app/${appId}/reviews/?browsefilter=toprated`,
       signal,
     )
-      .then((response) => response.text())
-      .then((html) => {
-        const $ = load(html)
-        return $('.apphub_CardContentAuthorName a')
-          .toArray()
-          .flatMap((link) => {
-            const href = $(link).attr('href')
-            return (
-              /^https:\/\/steamcommunity\.com\/profiles\/(\d{17})\/?$/u.exec(
-                href ?? '',
-              )?.[1] ?? []
-            )
-          })
+    const $ = load(await response.text())
+    return $('.apphub_CardContentAuthorName a')
+      .toArray()
+      .flatMap((link) => {
+        const href = $(link).attr('href')
+        return (
+          /^https:\/\/steamcommunity\.com\/profiles\/(\d{17})\/?$/u.exec(
+            href ?? '',
+          )?.[1] ?? []
+        )
       })
-      .catch(() => []),
-  ])
-  signal.throwIfAborted()
-  return new Set([...reviewers, ...owners])
+  } catch {
+    return []
+  }
 }
 
-function requestOwnerSchema(
+async function requestOwnerSchema(
   client: SteamUser,
   appId: number,
   owner: string,
   signal: AbortSignal,
-): Promise<Buffer | undefined> {
-  signal.throwIfAborted()
-  if (!('_send' in client) || !(client._send instanceof Function))
-    throw new Error('Steam client does not support stats requests.')
-  const send = client._send.bind(client)
+) {
   const gameId = String(appId)
   const payload = CMsgClientGetUserStats.encode({
     game_id: gameId,
@@ -148,45 +169,31 @@ function requestOwnerSchema(
     steam_id_for_user: owner,
   }).finish()
 
-  return new Promise((resolve, reject) => {
-    const deadline = setTimeout(() => finish(), ownerRequestTimeoutMs)
-    function cancel() {
-      cleanup()
-      reject(signal.reason)
-    }
-    function cleanup() {
-      clearTimeout(deadline)
-      signal.removeEventListener('abort', cancel)
-    }
-    function finish(schema?: Buffer) {
-      cleanup()
-      resolve(schema)
-    }
-    signal.addEventListener('abort', cancel, { once: true })
-    try {
-      send(
-        { msg: clientGetUserStats, proto: {} },
-        Buffer.from(payload),
-        (body: { toBuffer(): Buffer }, header: { msg: number }) => {
-          if (header.msg !== clientGetUserStatsResponse) return finish()
-          try {
-            const response = CMsgClientGetUserStatsResponse.toObject(
-              CMsgClientGetUserStatsResponse.decode(body.toBuffer()),
-              { longs: String },
-            )
-            finish(
-              response.game_id === gameId && response.schema?.length
-                ? Buffer.from(response.schema)
-                : undefined,
-            )
-          } catch {
-            finish()
-          }
-        },
-      )
-    } catch (error) {
-      cleanup()
-      reject(error)
-    }
-  })
+  try {
+    return await requestSteamJob(
+      client,
+      {
+        header: { msg: clientGetUserStats, proto: {} },
+        payload,
+        timeoutMs: ownerRequestTimeoutMs,
+        signal,
+      },
+      (body, header) => {
+        if (header.msg !== clientGetUserStatsResponse) return
+        try {
+          const response = CMsgClientGetUserStatsResponse.toObject(
+            CMsgClientGetUserStatsResponse.decode(body),
+            { longs: String },
+          )
+          if (response.game_id === gameId && response.schema?.length)
+            return parseStatsSchema(appId, Buffer.from(response.schema))
+        } catch {
+          // A malformed schema from one owner does not rule out the others.
+          return undefined
+        }
+      },
+    )
+  } catch (error) {
+    if (!(error instanceof SteamJobTimeoutError)) throw error
+  }
 }

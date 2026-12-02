@@ -45,7 +45,6 @@ export async function projectionEntryNeedsStaging(
   if (wantsDirectory) return !info?.isDirectory()
   if (!info?.isFile()) return true
   if (kind !== 'repair' && sameFileContentAndMode(previous, entry)) return false
-  // A file with a different size cannot already match the target.
   if (info.size !== fileSize(entry.file)) return true
   try {
     await verifyFileSha1(path, entry.file.sha_content, signal)

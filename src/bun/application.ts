@@ -11,7 +11,6 @@ import {
   SteamStatsAccount,
   steamStatsTokenStore,
 } from '../backend/steam/steam-stats-account.ts'
-import { fetchSignedInStatsSchema } from '../backend/steam/stats-schema.ts'
 import { AppService } from '../backend/apps/app-service.ts'
 import { BuildHistoryService } from '../backend/apps/build-history/service.ts'
 import { readBuildHistorySelection } from './import-build-history.ts'
@@ -59,8 +58,8 @@ diagnostics.info({
   architecture: process.arch,
 })
 
-async function getMainViewUrl(): Promise<string> {
-  if ((await Updater.getLocalInfo()).channel === 'dev') {
+async function getMainViewUrl(channel: string): Promise<string> {
+  if (channel === 'dev') {
     try {
       await fetch(DEV_SERVER_URL, { method: 'HEAD' })
       return DEV_SERVER_URL
@@ -73,9 +72,17 @@ async function getMainViewUrl(): Promise<string> {
 }
 
 const database = await openKalamataDatabase(Utils.paths.userData)
-const steamStatsAccount = new SteamStatsAccount(
-  steamStatsTokenStore((await Updater.getLocalInfo()).channel),
-)
+const { channel } = await Updater.getLocalInfo()
+const steamStatsAccount = new SteamStatsAccount(steamStatsTokenStore(channel))
+
+async function getSignedInSteamStats(appId: number) {
+  const account = await steamStatsAccount.session()
+  if (!account) return
+  const { fetchSignedInStatsSchema } =
+    await import('../backend/steam/stats-schema.ts')
+  return fetchSignedInStatsSchema(appId, account.refreshToken, account.signal)
+}
+
 let rpcReady = false
 const downloadHistory = new DownloadHistory(
   Utils.paths.userData,
@@ -119,19 +126,20 @@ const steamDbHistoryImporter = new SteamDbHistoryImporter(
   (options) => new BrowserWindow(options),
   Electrobun.events,
 )
+async function chooseDirectory(startingFolder?: string | null) {
+  const paths = await Utils.openFileDialog({
+    startingFolder: startingFolder ?? '',
+    allowedFileTypes: '*',
+    canChooseFiles: false,
+    canChooseDirectory: true,
+    allowsMultipleSelection: false,
+  })
+  return paths[0] ?? null
+}
 const installDirectory = new InstallDirectoryService(
   Utils.paths.userData,
   steam,
-  async (startingFolder) => {
-    const paths = await Utils.openFileDialog({
-      startingFolder: startingFolder ?? '',
-      allowedFileTypes: '*',
-      canChooseFiles: false,
-      canChooseDirectory: true,
-      allowsMultipleSelection: false,
-    })
-    return paths[0] ?? null
-  },
+  chooseDirectory,
 )
 const coldClientMutex = new ColdClientMutationMutex()
 const coldClientJobs = new ColdClientJobQueue(backgroundDownloads, (appId) => {
@@ -352,34 +360,20 @@ const rpc = BrowserView.defineRPC<AppRpc>({
       },
       async generateSteamSettings({ appId }) {
         if (shutdownStarted) throw new Error('Application is shutting down')
+        const directory = await chooseDirectory()
+        if (!directory) return null
         // Snapshot the active release before it can be removed or replaced.
         const defaults = await coldClientMutex.runExclusive(async () =>
           readSteamSettingsDefaults(
             await resolveGbeSettingsExamples(Utils.paths.userData),
           ),
         )
-        const [directory] = await Utils.openFileDialog({
-          startingFolder: '',
-          allowedFileTypes: '*',
-          canChooseFiles: false,
-          canChooseDirectory: true,
-          allowsMultipleSelection: false,
-        })
-        if (!directory || shutdownStarted) return null
+        if (shutdownStarted) return null
         return steam.generateSettings(
           appId,
           join(directory, String(appId)),
           defaults,
-          async (id) => {
-            const account = await steamStatsAccount.session()
-            if (account) {
-              return fetchSignedInStatsSchema(
-                id,
-                account.refreshToken,
-                account.signal,
-              )
-            }
-          },
+          getSignedInSteamStats,
         )
       },
       getColdClientDependencies() {
@@ -747,7 +741,7 @@ new BrowserWindow({
     width: 1000,
     height: 800,
   },
-  url: await getMainViewUrl(),
+  url: await getMainViewUrl(channel),
   rpc,
 })
 rpcReady = true

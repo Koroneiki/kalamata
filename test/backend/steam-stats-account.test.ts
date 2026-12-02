@@ -90,6 +90,36 @@ test('Steam mobile approval saves a reusable session; sign-out removes it', asyn
   expect(await new SteamStatsAccount(store).session()).toBeUndefined()
 })
 
+test('overlapping Steam Guard completion saves one session before shutdown', async () => {
+  const store = testStore()
+  const login = new TestLogin()
+  const allowSave = Promise.withResolvers<void>()
+  let saves = 0
+  const account = new SteamStatsAccount(
+    {
+      ...store,
+      set: async (value) => {
+        saves++
+        await allowSave.promise
+        await store.set(value)
+      },
+    },
+    () => login,
+  )
+
+  await account.start('account', 'one-time-password')
+  login.emit('authenticated')
+  login.emit('authenticated')
+  const shutdown = account.shutdown()
+  allowSave.resolve()
+  await shutdown
+
+  expect(saves).toBe(1)
+  expect((await new SteamStatsAccount(store).session())?.refreshToken).toBe(
+    token,
+  )
+})
+
 test('Steam Guard can retry a code, and a cancelled attempt cannot save a late approval', async () => {
   const store = testStore()
   const firstLogin = new TestLogin()

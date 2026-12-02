@@ -1,10 +1,12 @@
-import { getByteLength, parse } from 'binarykvparser'
+import { parse } from 'binarykvparser'
 import { z } from 'zod'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
 import { achievementTranslations } from './achievement-metadata.ts'
 import { fetchSteamFile } from './steam-fetch.ts'
 
-export type StatsSchemaSource = (appId: number) => Promise<Buffer | undefined>
+export type StatsSchemaSource = (
+  appId: number,
+) => Promise<SteamStats | undefined>
 
 type StatType = 'int' | 'float' | 'avgrate'
 
@@ -111,7 +113,7 @@ export async function loadStatsSettings(
   try {
     const schema = await readSchema(appId)
     if (!schema) return { warnings }
-    stats = parseStatsSchema(appId, schema)
+    stats = schema
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     warnings.push(`Steam stats schema unavailable: ${reason}`)
@@ -140,7 +142,7 @@ export async function loadStatsSettings(
   }
 }
 
-function parseStatsSchema(appId: number, binary: Buffer): SteamStats {
+export function parseStatsSchema(appId: number, binary: Buffer): SteamStats {
   const definitions: StatDefinition[] = []
   const aggregated: StatDefinition[] = []
   const names = new Set<string>()
@@ -194,8 +196,9 @@ function parseAchievementBits(
 
 function readStatEntries(appId: number, input: Buffer) {
   // binarykvparser restarts at offset 0 if a C string has no terminator.
-  const indexOf = input.indexOf.bind(input)
-  Object.assign(input, {
+  const buffer = input.subarray()
+  const indexOf = buffer.indexOf.bind(buffer)
+  Object.assign(buffer, {
     indexOf(value: number, offset: number) {
       const end = indexOf(value, offset)
       if (end === -1)
@@ -203,9 +206,12 @@ function readStatEntries(appId: number, input: Buffer) {
       return end
     },
   })
-  if (getByteLength(input) !== input.length)
+  // The parser advances the same offset through nested objects.
+  const offset = [0]
+  const parsed = parse(buffer, offset)
+  if (offset[0] !== buffer.length)
     throw new Error('Invalid binary Steam stats schema length')
-  const root = schemaRoot.parse(parse(input))
+  const root = schemaRoot.parse(parsed)
   if (Object.keys(root).length !== 1 || !Object.hasOwn(root, appId))
     throw new Error(`Steam stats schema does not match AppID ${appId}`)
 

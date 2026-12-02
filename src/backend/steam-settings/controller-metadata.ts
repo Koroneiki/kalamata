@@ -9,6 +9,7 @@ const xboxTypes = new Map([
   ['controller_xbox360', 'XBOX360'],
   ['controller_xboxone', 'XBOXONE'],
 ])
+const preferredTypes = [...xboxTypes.keys(), '']
 const publicBranches = new Set(['default', 'public'])
 const publicFile = z
   .object({
@@ -30,32 +31,52 @@ const publishedFiles = z.record(z.string(), publicFile)
 
 function controllerCandidates(app: AppMetadata) {
   const details = app.config.steamcontrollerconfigdetails
-  const candidates = Object.entries(details).flatMap(([id, entry]) => {
-    const type = entry?.controller_type.toLowerCase() ?? ''
-    const enabled =
-      entry?.enabled_branches?.some((name) =>
-        publicBranches.has(name.toLowerCase()),
-      ) ?? true
-    return enabled && xboxTypes.has(type) ? [{ id, type }] : []
-  })
-  const legacyIds = [
-    ...new Set([
-      ...app.config.steamcontrollerconfigfileids,
-      ...app.steamcontrollerconfigfileids,
-    ]),
+  const legacyLists = [
+    app.config.steamcontrollerconfigfileids,
+    app.steamcontrollerconfigfileids,
   ]
-  for (const id of legacyIds)
-    if (!Object.hasOwn(details, id)) candidates.push({ id, type: '' })
-  const preferredTypes = [...xboxTypes.keys(), '']
-  return candidates
-    .filter(
-      ({ id }) =>
-        /^[1-9]\d{0,19}$/u.test(id) && BigInt(id) <= 0xffffffffffffffffn,
-    )
-    .sort(
+  const legacyIds = new Set(legacyLists.flatMap((ids) => ids ?? []))
+  const ids = new Set([...Object.keys(details ?? {}), ...legacyIds])
+  let incomplete = details === null || legacyLists.includes(null)
+  const candidates: Array<{ id: string; type: string }> = []
+  for (const id of ids) {
+    if (!validPublishedFileId(id)) {
+      incomplete = true
+      continue
+    }
+    const entry = details?.[id]
+    if (entry === null) incomplete = true
+    const type = candidateType(entry, legacyIds.has(id))
+    if (type !== undefined) candidates.push({ id, type })
+  }
+  return {
+    incomplete,
+    candidates: candidates.sort(
       (left, right) =>
         preferredTypes.indexOf(left.type) - preferredTypes.indexOf(right.type),
-    )
+    ),
+  }
+}
+
+function candidateType(
+  detail:
+    | NonNullable<AppMetadata['config']['steamcontrollerconfigdetails']>[string]
+    | undefined,
+  legacy: boolean,
+) {
+  if (!detail) return legacy ? '' : undefined
+  const type = detail.controller_type.toLowerCase()
+  if (!xboxTypes.has(type)) return
+  const branches = detail.enabled_branches
+  if (
+    !branches ||
+    branches.some((name) => publicBranches.has(name.toLowerCase()))
+  )
+    return type
+}
+
+function validPublishedFileId(id: string) {
+  return /^[1-9]\d{0,19}$/u.test(id) && BigInt(id) <= 0xffffffffffffffffn
 }
 
 export interface ControllerMapping {
@@ -73,9 +94,11 @@ export async function loadControllerSettings(
   session: Pick<SteamSession, 'getClient'>,
   fetcher: Fetcher,
 ): Promise<ControllerSettings> {
-  const candidates = controllerCandidates(app)
+  const { candidates, incomplete } = controllerCandidates(app)
   const warnings: string[] = []
   if (!candidates.length) {
+    if (incomplete)
+      return { warnings: ['Steam returned incomplete controller metadata.'] }
     warnings.push(
       'No public Xbox 360 or Xbox One controller mapping is listed for this app.',
     )

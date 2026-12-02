@@ -52,5 +52,5 @@ so concurrent runs share the same lock.
 
 If Steam's public achievement data or a referenced icon is unavailable, the
 previous achievement files are kept. A confirmed empty schema removes them.
-Unlock rates are optional. The terminal command generates public metadata
-anonymously. Inventory definitions do not grant any starting items.
+Unlock rates are optional. When inventory definitions are available, Kalamata
+seeds one of each item unless a starting inventory file already exists.

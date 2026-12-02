@@ -370,7 +370,7 @@ export class ColdClientDependencyService {
     dependencyId: ColdClientDependencyId,
     assetId: number,
   ): string {
-    return join(this.dependenciesRoot, dependencyId, String(assetId))
+    return artifactDirectory(this.dependenciesRoot, dependencyId, assetId)
   }
 
   async shutdown(): Promise<void> {
@@ -740,6 +740,14 @@ function dependencyCache(userDataRoot: string) {
   return join(userDataRoot, 'coldclient', 'dependencies')
 }
 
+function artifactDirectory(
+  root: string,
+  dependencyId: ColdClientDependencyId,
+  assetId: number,
+): string {
+  return join(root, dependencyId, String(assetId))
+}
+
 async function readDependencyMetadata(
   path: string,
 ): Promise<DependencyMetadata> {
@@ -763,7 +771,7 @@ export async function resolveGbeSettingsExamples(userDataRoot: string) {
   const installMessage =
     'Download GBE Fork in Settings → ColdClient dependencies to generate steam_settings.'
   if (active.gbe === null) throw new Error(installMessage)
-  const directory = join(cache, 'gbe', String(active.gbe))
+  const directory = artifactDirectory(cache, 'gbe', active.gbe)
   try {
     await validateRequiredFiles(directory, definitions.gbe.requiredFiles)
   } catch (error) {

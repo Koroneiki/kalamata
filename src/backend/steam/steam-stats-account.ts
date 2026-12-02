@@ -29,7 +29,8 @@ type SteamLogin = Pick<
   | 'accountName'
   | 'refreshToken'
 > & {
-  on(event: 'authenticated' | 'timeout' | 'error', listener: () => void): void
+  once(event: 'authenticated', listener: () => void): void
+  on(event: 'timeout' | 'error', listener: () => void): void
 }
 
 interface LoginAttempt {
@@ -102,7 +103,7 @@ export class SteamStatsAccount {
     this.#attempt = attempt
     this.#status = { status: 'starting' }
 
-    login.on('authenticated', () => {
+    login.once('authenticated', () => {
       if (this.#attempt !== attempt) return
       this.#status = { status: 'saving' }
       this.#saving = this.#save(attempt)

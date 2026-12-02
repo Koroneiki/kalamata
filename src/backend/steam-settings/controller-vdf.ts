@@ -158,18 +158,6 @@ function* digitalBindings(group: VdfObject, source: Source, setName: string) {
   }
 }
 
-function safeActionSetName(name: string) {
-  // The filename must fit on macOS and avoid Windows device names.
-  return (
-    name &&
-    Buffer.byteLength(`${name}.txt`) <= 255 &&
-    !/[<>:"/\\|?*\p{Cc}]|[. ]$/u.test(name) &&
-    !/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])(?:\.|$)/iu.test(
-      name,
-    )
-  )
-}
-
 function* activeSources(preset: VdfObject) {
   const bindings = child(preset, 'group_source_bindings')?.fields ?? []
   for (const [id, links] of bindings) {
@@ -254,7 +242,8 @@ function collectActionSets(
   for (const preset of mapping?.blocks.get('preset') ?? []) {
     const name = field(preset, 'name')
     const key = name.toLowerCase()
-    const fileKey = key.normalize('NFC')
+    const filename = `${name}.txt`
+    const fileKey = filenameKey(filename)
     if (!safeActionSetName(name) || seen.has(fileKey) || layers?.has(key)) {
       skipped.add('unsupported action set or layer')
       continue
@@ -264,8 +253,9 @@ function collectActionSets(
       presetBindings(preset, groups, key, skipped),
       skipped,
     )
-    if (lines.length) actionSets.set(`${name}.txt`, `${lines.join('\n')}\n`)
+    if (lines.length) actionSets.set(filename, `${lines.join('\n')}\n`)
     else skipped.add(`no supported bindings in ${name}`)
   }
   return actionSets
 }
+import { filenameKey, safeActionSetName } from './controller-filenames.ts'

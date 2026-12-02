@@ -1,6 +1,7 @@
 import type { SteamSession } from './steam-session.ts'
 import type { ProductInfo, ProductInfoResult } from './types.ts'
 import { StoreBrowseClient } from './store-browse-client.ts'
+import { parseSteamIds } from './steam-ids.ts'
 import type SteamUser from 'steam-user'
 import { z } from 'zod'
 import { steamIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
@@ -548,10 +549,7 @@ function linkedDlcDepots(product: ProductInfo): Map<number, Set<number>> {
 
 function productDepotIds(product: ProductInfo): number[] {
   const depots = productAppInfoSchema.parse(product.appinfo).depots
-  return Object.keys(depots ?? {}).flatMap((rawDepotId) => {
-    const depotId = steamIdStringSchema.safeParse(rawDepotId)
-    return depotId.success ? [depotId.data] : []
-  })
+  return parseSteamIds(Object.keys(depots ?? {}))
 }
 
 function readProductInfo(
@@ -572,19 +570,8 @@ function readProductInfo(
 function directDlcAppIds(product: ProductInfo): number[] {
   const parsed = dlcListSchema.safeParse(product.appinfo)
   if (!parsed.success || !parsed.data.extended?.listofdlc) return []
-  const listOfDlc = parsed.data.extended.listofdlc
-
-  const result: number[] = []
-  const seen = new Set<number>()
-  for (const value of listOfDlc.split(',')) {
-    const trimmed = value.trim()
-    const parsedAppId = steamIdStringSchema.safeParse(trimmed)
-    if (!parsedAppId.success || seen.has(parsedAppId.data)) continue
-    const appId = parsedAppId.data
-    seen.add(appId)
-    result.push(appId)
-  }
-  return result
+  const ids = parsed.data.extended.listofdlc.split(',').map((id) => id.trim())
+  return [...new Set(parseSteamIds(ids))]
 }
 
 const dlcListSchema = z.looseObject({

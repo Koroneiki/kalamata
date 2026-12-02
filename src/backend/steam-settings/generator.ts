@@ -46,27 +46,22 @@ import {
   type StatsSchemaSource,
 } from './stats-metadata.ts'
 
+interface SteamSettingsOptions {
+  defaults: SteamSettingsDefaults
+  products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>
+  session: Pick<SteamSession, 'getClient'>
+  fetcher?: Fetcher
+  readStatsSchema?: StatsSchemaSource
+}
+
 export async function generateSteamSettings(
   appIdInput: number,
   outputParent: string,
-  defaults: SteamSettingsDefaults,
-  products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>,
-  session: Pick<SteamSession, 'getClient'>,
-  fetcher: Fetcher = networkFetch,
-  readStatsSchema?: StatsSchemaSource,
+  options: SteamSettingsOptions,
 ) {
   const appId = steamIdSchema.parse(appIdInput)
   return publishSteamSettings(outputParent, (next, destination) =>
-    generateStagedSettings(
-      appId,
-      next,
-      destination,
-      defaults,
-      products,
-      session,
-      fetcher,
-      readStatsSchema,
-    ),
+    generateStagedSettings(appId, next, destination, options),
   )
 }
 
@@ -74,74 +69,57 @@ async function generateStagedSettings(
   appId: number,
   next: string,
   steamSettingsDirectory: string,
-  defaults: SteamSettingsDefaults,
-  products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>,
-  session: Pick<SteamSession, 'getClient'>,
-  fetcher: Fetcher,
-  readStatsSchema: StatsSchemaSource | undefined,
+  {
+    defaults,
+    products,
+    session,
+    fetcher = networkFetch,
+    readStatsSchema,
+  }: SteamSettingsOptions,
 ) {
   const existing = await existingSettingsForApp(steamSettingsDirectory, appId)
   const product = await products.getProductInfo(appId)
   const metadata = parseAppMetadata(product)
-  const [dlc, controller, achievements, stats, inventory] = await Promise.all([
-    products.getListedDlcInfo(product, linkedDlcAppIds(metadata, appId)),
-    loadControllerSettings(metadata, session, fetcher),
-    loadAchievementSettings(appId, fetcher),
-    loadStatsSettings(appId, readStatsSchema, fetcher),
-    loadInventorySettings(appId, session, fetcher),
-  ])
-  const languages = supportedLanguages(metadata)
-  const dlcSettings = await buildDlcSettings(product, dlc, existing, fetcher)
-  const appBranches = branches(metadata)
-  const cloud = cloudDirectories(metadata.ufs)
-  const language = languages.includes('english')
-    ? 'english'
-    : (languages[0] ?? 'english')
-  const required = new Map([
-    ['steam_appid.txt', `${appId}\n`],
-    ...configFiles(
-      defaults,
-      [
-        ['[app::dlcs]', ...dlcSettings.entries],
-        await controllerConfigLines(controller.mapping, existing),
-        ...cloud,
-      ],
-      language,
-    ),
-  ])
-  const files = new Map(required)
-  if (languages.length)
-    files.set('supported_languages.txt', linesFile(languages))
-  if (dlcSettings.depots.length)
-    files.set('depots.txt', linesFile(dlcSettings.depots))
-  if (appBranches.length)
-    files.set('branches.json', `${JSON.stringify(appBranches, null, 2)}\n`)
+  const [dlcSettings, controller, achievements, stats, inventory] =
+    await Promise.all([
+      products
+        .getListedDlcInfo(product, linkedDlcAppIds(metadata, appId))
+        .then((dlc) => buildDlcSettings(product, dlc, existing, fetcher)),
+      loadControllerSettings(metadata, session, fetcher),
+      loadAchievementSettings(appId, fetcher),
+      loadStatsSettings(appId, readStatsSchema, fetcher),
+      loadInventorySettings(appId, session, fetcher),
+    ])
+  const { files, language } = appMetadataFiles(metadata, dlcSettings.depots)
+  files.set('steam_appid.txt', `${appId}\n`)
+  const sections = [
+    ['[app::dlcs]', 'unlock_all=0', ...dlcSettings.entries],
+    await controllerConfigLines(controller.mapping, existing),
+    ...cloudDirectories(metadata.ufs),
+  ]
+  for (const [name, content] of configFiles(defaults, sections, language))
+    files.set(name, content)
   // Only stage refreshed catalogs; absent ones are kept during publication.
-  Object.entries({
-    'stats.json': stats.json,
-    'items.json': inventory.json,
-  }).forEach(([filename, content]) => {
-    if (content !== undefined) files.set(filename, content)
-  })
+  if (stats.json !== undefined) files.set('stats.json', stats.json)
+  if (inventory.json !== undefined) files.set('items.json', inventory.json)
 
   await stageSettings(next, existing, {
     defaults,
     files,
-    required,
     actionSets: controller.mapping?.actionSets,
     defaultItemsJson: inventory.defaultItemsJson,
     achievements: achievements.files,
     schemaAchievements: stats.achievements,
   })
+  let statsStatus: 'generated' | 'retained' | 'unavailable' = 'unavailable'
+  if (stats.json !== undefined) statsStatus = 'generated'
+  else if (
+    (await lstat(join(next, 'stats.json'), { throwIfNoEntry: false }))?.isFile()
+  )
+    statsStatus = 'retained'
   return {
     steamSettingsDirectory,
-    stats: stats.json
-      ? ('generated' as const)
-      : (
-            await lstat(join(next, 'stats.json'), { throwIfNoEntry: false })
-          )?.isFile()
-        ? ('retained' as const)
-        : ('unavailable' as const),
+    stats: statsStatus,
     warnings: [
       ...dlcSettings.warnings,
       ...controller.warnings,
@@ -152,13 +130,33 @@ async function generateStagedSettings(
   }
 }
 
+function appMetadataFiles(
+  metadata: ReturnType<typeof parseAppMetadata>,
+  depots: number[],
+) {
+  const languages = supportedLanguages(metadata)
+  const appBranches = branches(metadata)
+  const files = new Map<string, string>()
+  if (languages.length)
+    files.set('supported_languages.txt', linesFile(languages))
+  if (depots.length) files.set('depots.txt', linesFile(depots))
+  if (appBranches.length)
+    files.set('branches.json', `${JSON.stringify(appBranches, null, 2)}\n`)
+  return {
+    files,
+    language:
+      languages.find((language) => language === 'english') ??
+      languages[0] ??
+      'english',
+  }
+}
+
 async function stageSettings(
   next: string,
   existing: string | undefined,
   settings: {
     defaults: SteamSettingsDefaults
     files: ReadonlyMap<string, string>
-    required: ReadonlyMap<string, string>
     actionSets: ReadonlyMap<string, string> | undefined
     defaultItemsJson: string | undefined
     achievements: AchievementFiles | null | undefined
@@ -192,10 +190,6 @@ async function stageSettings(
   )
     await writeFile(defaultItemsPath, settings.defaultItemsJson, { flag: 'wx' })
   await copyDefaultAssets(next, settings.defaults)
-  for (const [path, expected] of settings.required) {
-    if ((await readFile(join(next, path), 'utf8')) !== expected)
-      throw new Error(`Staged steam_settings has invalid ${path}`)
-  }
 }
 
 async function stageAchievements(

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { networkFetch } from '../shared/network-diagnostics.ts'
+import { networkFetch, type Fetcher } from '../shared/network-diagnostics.ts'
 import { steamIdSchema } from '../../types/schemas.ts'
 
 const STORE_BROWSE_URL =
@@ -18,19 +18,18 @@ export class StoreBrowseClient {
       {
         include_all_purchase_options: true,
       },
+      usableStoreItemSchema,
     )
     const result = new Map<number, number[]>()
-    for (const rawItem of items) {
-      const item = usableStoreItemSchema.safeParse(rawItem)
-      if (!item.success) continue
+    for (const item of items) {
       const packageIds = [
         ...new Set(
-          item.data.purchase_options.flatMap(({ packageid }) =>
+          item.purchase_options.flatMap(({ packageid }) =>
             packageid === undefined ? [] : [packageid],
           ),
         ),
       ]
-      if (packageIds.length) result.set(item.data.appid, packageIds)
+      if (packageIds.length) result.set(item.appid, packageIds)
     }
     return result
   }
@@ -40,20 +39,17 @@ export class StoreBrowseClient {
       appIds,
       { country_code: 'US', language: 'english' },
       {},
+      namedStoreItemSchema,
       signal,
     )
-    const names = new Map<number, string>()
-    for (const rawItem of items) {
-      const item = namedStoreItemSchema.safeParse(rawItem)
-      if (item.success) names.set(item.data.appid, item.data.name)
-    }
-    return names
+    return new Map(items.map(({ appid, name }) => [appid, name]))
   }
 
-  private async getItems(
+  private async getItems<Item extends { appid: number }>(
     appIds: number[],
     context: { country_code: string; language?: string },
     dataRequest: { include_all_purchase_options?: boolean },
+    itemSchema: z.ZodType<Item>,
     signal?: AbortSignal,
   ) {
     const url = new URL(STORE_BROWSE_URL)
@@ -79,16 +75,14 @@ export class StoreBrowseClient {
       throw new Error('Steam StoreBrowse returned invalid product information')
 
     const requested = new Set(appIds)
-    return parsed.data.response.store_items.filter((item) =>
-      requested.has(storeItemIdSchema.safeParse(item).data?.appid ?? 0),
-    )
+    const items: Item[] = []
+    for (const rawItem of parsed.data.response.store_items) {
+      const item = itemSchema.safeParse(rawItem)
+      if (item.success && requested.has(item.data.appid)) items.push(item.data)
+    }
+    return items
   }
 }
-
-type Fetcher = (
-  input: string | URL | Request,
-  init?: RequestInit,
-) => Promise<Response>
 
 const purchaseOptionSchema = z.looseObject({
   packageid: steamIdSchema.optional(),
@@ -102,8 +96,8 @@ const usableStoreItemSchema = z.looseObject({
   unvailable_for_country_restriction: z.literal(false).optional(),
   purchase_options: z.array(purchaseOptionSchema).optional().default([]),
 })
-const storeItemIdSchema = z.object({ appid: steamIdSchema })
-const namedStoreItemSchema = storeItemIdSchema.extend({
+const namedStoreItemSchema = z.object({
+  appid: steamIdSchema,
   success: z.literal(1),
   name: z.string().trim().min(1),
 })

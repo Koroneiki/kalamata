@@ -23,15 +23,13 @@ if (args.length === 1 && args[0] === '--help') {
 } else {
   const session = new SteamSession()
   try {
-    const result = await generateSteamSettings(
-      appId.data,
-      outputParent,
-      await readSteamSettingsDefaults(
+    const result = await generateSteamSettings(appId.data, outputParent, {
+      defaults: await readSteamSettingsDefaults(
         await resolveGbeSettingsExamples(userData),
       ),
-      new ProductInfoService(session),
+      products: new ProductInfoService(session),
       session,
-    )
+    })
     for (const warning of result.warnings) console.warn(warning)
     console.log(result.steamSettingsDirectory)
   } catch (error) {

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { steamIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
+import { parseSteamIds } from '../steam/steam-ids.ts'
 import { StoreBrowseClient } from '../steam/store-browse-client.ts'
 import type { ProductInfo } from '../steam/types.ts'
 import { ufsSchema } from './cloud-directories.ts'
@@ -23,17 +24,11 @@ const uint32 = z
   .optional()
   .catch(undefined)
 
-const csv = text.transform((value) =>
-  value.split(',').map((item) => item.trim()),
-)
+const splitCsv = (value: string) => value.split(',').map((item) => item.trim())
+const csv = text.transform(splitCsv)
 const appIds = z.union([
   steamIdSchema.transform((id) => [id]),
-  csv.transform((values) =>
-    values.flatMap((value) => {
-      const parsed = steamIdStringSchema.safeParse(value)
-      return parsed.success ? [parsed.data] : []
-    }),
-  ),
+  csv.transform(parseSteamIds),
 ])
 const keys = z.string()
 const branch = z
@@ -54,11 +49,17 @@ const depot = z
   .catch(undefined)
 const controller = z
   .object({
-    controller_type: text,
-    enabled_branches: csv.optional(),
+    controller_type: z.string().trim().min(1),
+    enabled_branches: z.string().transform(splitCsv).optional(),
   })
+  .nullable()
+  .catch(null)
+const controllerFileIds = z
+  .string()
+  .transform((value) => (value.trim() ? splitCsv(value) : []))
+  .nullable()
   .optional()
-  .catch(undefined)
+  .catch(null)
 const launch = z
   .object({
     config: z.object({ ownsdlc: appIds }).optional().catch(undefined),
@@ -77,15 +78,21 @@ const common = z
   .catch(undefined)
 const config = z.object({
   launch: z.record(keys, launch).catch({}),
-  steamcontrollerconfigdetails: z.record(keys, controller).catch({}),
-  steamcontrollerconfigfileids: csv,
+  steamcontrollerconfigdetails: z
+    .record(keys, controller)
+    .nullable()
+    .optional()
+    .catch(null),
+  steamcontrollerconfigfileids: controllerFileIds,
 })
 const depots = z.record(keys, z.json()).catch({})
 const appMetadata = z.object({
   common,
   depots,
-  config: config.catch(() => config.parse({})),
-  steamcontrollerconfigfileids: csv,
+  config: config
+    .default({ launch: {} })
+    .catch({ launch: {}, steamcontrollerconfigdetails: null }),
+  steamcontrollerconfigfileids: controllerFileIds,
   ufs: ufsSchema,
 })
 
@@ -112,15 +119,6 @@ export function supportedLanguages(app: AppMetadata): string[] {
 }
 
 const depotMap = z.object({ depots })
-
-function parseIdList(values: Iterable<string>): number[] {
-  const ids: number[] = []
-  for (const value of values) {
-    const parsed = steamIdStringSchema.safeParse(value.trim())
-    if (parsed.success) ids.push(parsed.data)
-  }
-  return ids
-}
 
 const branchMap = z.record(keys, branch).catch({})
 
@@ -178,7 +176,9 @@ export async function buildDlcSettings(
   )
   const depots = new Set(
     [baseProduct, ...dlcProducts].flatMap(({ appinfo }) =>
-      parseIdList(Object.keys(depotMap.parse(appinfo).depots)),
+      parseSteamIds(
+        Object.keys(depotMap.parse(appinfo).depots).map((id) => id.trim()),
+      ),
     ),
   )
   // depots.txt has no DLC ownership information. Keep its known depot IDs
@@ -245,5 +245,10 @@ async function readSavedDlcSettings(existing: string) {
     if (id.success)
       names.set(id.data, value.join('=').trim().replaceAll('\0', ' '))
   }
-  return { names, depots: parseIdList((depots ?? '').split(/\r?\n/u)) }
+  return {
+    names,
+    depots: parseSteamIds(
+      (depots ?? '').split(/\r?\n/u).map((id) => id.trim()),
+    ),
+  }
 }

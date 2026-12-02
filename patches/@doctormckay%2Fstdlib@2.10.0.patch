@@ -1,0 +1,33 @@
+diff --git a/lib/data_structures/TTLCache.js b/lib/data_structures/TTLCache.js
+index 664593c..204b3da 100644
+--- a/lib/data_structures/TTLCache.js
++++ b/lib/data_structures/TTLCache.js
+@@ -15,6 +15,16 @@ Object.defineProperty(exports, "__esModule", { value: true });
+ // This import isn't necessary for Node.js, but it is for Electron.
+ // Ref: https://dev.doctormckay.com/topic/4606-typeerror-setintervalunref-is-not-a-function/
+ const timers_1 = require("timers");
++function scheduleGc(cacheRef, collect, interval) {
++    // steam-user replaces these caches on logon and disconnect. A timer must
++    // not keep abandoned caches alive for the lifetime of the desktop process.
++    const timer = (0, timers_1.setInterval)(() => {
++        const cache = cacheRef.deref();
++        if (cache) collect(cache);
++        else (0, timers_1.clearInterval)(timer);
++    }, interval);
++    timer.unref();
++}
+ class TTLCache {
+     /**
+      * Construct a new TTLCache.
+@@ -28,8 +38,9 @@ class TTLCache {
+         _TTLCache_ttl.set(this, void 0);
+         __classPrivateFieldSet(this, _TTLCache_container, new Map(), "f");
+         __classPrivateFieldSet(this, _TTLCache_ttl, ttlMilliseconds, "f");
+-        // Force a GC every minute
+-        (0, timers_1.setInterval)(() => __classPrivateFieldGet(this, _TTLCache_instances, "m", _TTLCache_gc).call(this), gcIntervalMilliseconds).unref();
++        scheduleGc(new WeakRef(this), function (cache) {
++            __classPrivateFieldGet(cache, _TTLCache_instances, "m", _TTLCache_gc).call(cache);
++        }, gcIntervalMilliseconds);
+     }
+     /**
+      * Add an entry to the cache.

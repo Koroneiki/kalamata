@@ -12,6 +12,10 @@ import { basename, isAbsolute, join, relative } from 'node:path'
 import { z } from 'zod'
 import type { ColdClientConfigurationWarning } from '../../types/cold-client.ts'
 import { steamIdSchema } from '../../types/schemas.ts'
+import {
+  windowsEnvironmentValue,
+  windowsSystemExecutable,
+} from '../shared/windows-environment.ts'
 import { loadTopOwners, parseTopOwnerIds } from '../steam/top-owners.ts'
 import type { ArtifactDescriptor } from './dependency-schema.ts'
 
@@ -233,10 +237,7 @@ export async function runVisibleWindowsProcess(
   ) => ProcessHandle = defaultSpawnProcess,
 ): Promise<number> {
   signal.throwIfAborted()
-  const systemRoot = windowsEnvironmentValue('SystemRoot') ?? 'C:\\Windows'
-  const powershell = join(
-    systemRoot,
-    'System32',
+  const powershell = windowsSystemExecutable(
     'WindowsPowerShell',
     'v1.0',
     'powershell.exe',
@@ -275,15 +276,8 @@ async function terminateWindowsProcessTree(
   pid: number,
   spawnProcess: (command: string[], options: ProcessOptions) => ProcessHandle,
 ): Promise<void> {
-  const systemRoot = windowsEnvironmentValue('SystemRoot') ?? 'C:\\Windows'
   const taskkill = spawnProcess(
-    [
-      join(systemRoot, 'System32', 'taskkill.exe'),
-      '/PID',
-      String(pid),
-      '/T',
-      '/F',
-    ],
+    [windowsSystemExecutable('taskkill.exe'), '/PID', String(pid), '/T', '/F'],
     {
       windowsHide: true,
       stdin: 'ignore',
@@ -319,13 +313,6 @@ function minimalWindowsEnvironment(): ChildEnvironment {
     if (value !== undefined) environment[key] = value
   }
   return environment
-}
-
-function windowsEnvironmentValue(key: string): string | undefined {
-  const match = Object.entries(process.env).find(
-    ([candidate]) => candidate.toLowerCase() === key.toLowerCase(),
-  )
-  return match?.[1]
 }
 
 async function removeStaleAppOutput(

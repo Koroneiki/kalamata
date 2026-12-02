@@ -1,6 +1,16 @@
-import { lstat, mkdir, rename, rm, rmdir } from 'node:fs/promises'
+import {
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  rmdir,
+  writeFile,
+} from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { acquireFileLock } from '../shared/file-lock.ts'
+
+const stageOwner = 'Kalamata steam_settings publication v1\n'
 
 export async function publishSteamSettings<T>(
   outputParent: string,
@@ -10,6 +20,7 @@ export async function publishSteamSettings<T>(
   await mkdir(parent, { recursive: true })
   const destination = join(parent, 'steam_settings')
   const stage = join(parent, '.steam_settings.stage')
+  const owner = `${stage}.owner`
   const lock = join(parent, '.steam_settings.lock')
   const lockStat = await lstat(lock, { throwIfNoEntry: false })
   if (lockStat && !lockStat.isFile())
@@ -22,8 +33,15 @@ export async function publishSteamSettings<T>(
   try {
     const next = join(stage, 'next')
     const previous = join(stage, 'previous')
-    await recoverStage(stage, destination, next, previous)
-    await mkdir(stage)
+    await recoverOwnedStage(stage, owner, destination, next, previous)
+    // Claim the stage before creating it and keep the marker until cleanup finishes.
+    await writeFile(owner, stageOwner, { flag: 'wx' })
+    try {
+      await mkdir(stage)
+    } catch (error) {
+      await rm(owner)
+      throw error
+    }
     try {
       await mkdir(next)
       const result = await stageSettings(next, destination)
@@ -32,7 +50,7 @@ export async function publishSteamSettings<T>(
       await rename(next, destination)
       return result
     } finally {
-      await recoverStage(stage, destination, next, previous)
+      await recoverOwnedStage(stage, owner, destination, next, previous)
     }
   } finally {
     await release()
@@ -46,13 +64,32 @@ async function directoryExists(path: string) {
   return !!entry
 }
 
-async function recoverStage(
+async function recoverOwnedStage(
   stage: string,
+  owner: string,
   destination: string,
   next: string,
   previous: string,
 ) {
-  if (!(await directoryExists(stage))) return
+  const marker = await lstat(owner, { throwIfNoEntry: false })
+  const staged = await directoryExists(stage)
+  if (!marker && !staged) return
+  if (!marker?.isFile() || (await readFile(owner, 'utf8')) !== stageOwner)
+    throw new Error(
+      `Cannot verify that ${stage} belongs to Kalamata. Its contents were left untouched.`,
+    )
+  if (staged) {
+    await recoverStage(destination, next, previous)
+    await rmdir(stage)
+  }
+  await rm(owner)
+}
+
+async function recoverStage(
+  destination: string,
+  next: string,
+  previous: string,
+) {
   if (await directoryExists(previous)) {
     if (await directoryExists(destination)) {
       // Publication consumes `next`. If it still exists, keep the backup.
@@ -73,5 +110,4 @@ async function recoverStage(
     }
   }
   await rm(next, { recursive: true, force: true })
-  await rmdir(stage)
 }

@@ -100,20 +100,30 @@ function editIni(template: string, edits: string[][]) {
     edits.map(([heading, ...lines]) => [heading?.trim().toLowerCase(), lines]),
   )
   const lineEnding = template.includes('\r\n') ? '\r\n' : '\n'
-  return template
+  const updated = template
     .split(/(?=^[ \t]*\[)/mu)
     .map((section) => {
       const heading = section.split('\n', 1)[0]?.trim().toLowerCase()
-      return heading
-        ? editSection(
-            section,
-            sections.get(heading) ?? [],
-            sampleEntries.get(heading),
-            lineEnding,
-          )
-        : section
+      if (!heading) return section
+      const updates = sections.get(heading) ?? []
+      sections.delete(heading)
+      return editSection(
+        section,
+        updates,
+        sampleEntries.get(heading),
+        lineEnding,
+      )
     })
     .join('')
+  // Future GBE releases may omit a section that Kalamata still needs.
+  const missing = [...sections].flatMap(([heading, lines]) =>
+    heading && lines.length ? [[heading, ...lines].join(lineEnding)] : [],
+  )
+  if (!missing.length) return updated
+  return (
+    [updated.trimEnd(), ...missing].filter(Boolean).join(lineEnding.repeat(2)) +
+    lineEnding
+  )
 }
 
 function editSection(

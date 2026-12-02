@@ -19,7 +19,6 @@ import type {
 } from '../types/rpc.ts'
 import { ProductInfoService } from './steam/product-info-service.ts'
 import { SteamSession } from './steam/steam-session.ts'
-import { generateSteamSettings } from './steam-settings/generator.ts'
 import type { SteamSettingsDefaults } from './steam-settings/default-output.ts'
 import type { StatsSchemaSource } from './steam-settings/stats-metadata.ts'
 import { networkFetch } from './shared/network-diagnostics.ts'
@@ -95,21 +94,20 @@ export class SteamService {
     return this.#products.getProductInfo(appId)
   }
 
-  generateSettings(
+  async generateSettings(
     appId: number,
     outputParent: string,
     defaults: SteamSettingsDefaults,
     readStatsSchema: StatsSchemaSource,
   ) {
-    return generateSteamSettings(
-      appId,
-      outputParent,
+    const { generateSteamSettings } =
+      await import('./steam-settings/generator.ts')
+    return generateSteamSettings(appId, outputParent, {
       defaults,
-      this.#products,
-      this.#session,
-      networkFetch,
+      products: this.#products,
+      session: this.#session,
       readStatsSchema,
-    )
+    })
   }
 
   // fallow-ignore-next-line unused-class-member

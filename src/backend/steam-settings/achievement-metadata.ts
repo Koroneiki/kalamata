@@ -1,4 +1,6 @@
 import { load } from 'cheerio/slim'
+import { decode as decodeJpeg } from 'jpeg-js'
+import { PNG } from 'pngjs'
 import { z } from 'zod'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
 import { fetchSteamFile } from './steam-fetch.ts'
@@ -94,8 +96,11 @@ export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
     )
     // An empty schema supersedes the prior files; only an unavailable one preserves them.
     if (!achievements.length) return { files: null, warnings }
-    const images = await downloadAchievementImages(appId, achievements, fetcher)
-    const percentages = await loadPercentages(appId, fetcher)
+    const refresh = new AbortController()
+    const [images, percentages] = await Promise.all([
+      downloadAchievementImages(appId, achievements, fetcher, refresh),
+      loadPercentages(appId, fetcher, refresh.signal),
+    ]).finally(() => refresh.abort())
     const entries: AchievementFiles['entries'] = achievements.map(
       (achievement) => ({
         name: achievement.api_name,
@@ -173,11 +178,15 @@ function parseAchievements(html: string, appId: number) {
   return { achievements, embeddedRates: rates.data?.percentages ?? {} }
 }
 
-async function loadPercentages(appId: number, fetcher: Fetcher) {
+async function loadPercentages(
+  appId: number,
+  fetcher: Fetcher,
+  signal: AbortSignal,
+) {
   const percentages = new Map<string, number>()
   try {
     const url = `https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/?gameid=${appId}`
-    const response = await fetchSteamFile(fetcher, url)
+    const response = await fetchSteamFile(fetcher, url, signal)
     const data = globalPercentages.parse(await response.json())
     for (const { name, percent } of data.achievementpercentages.achievements)
       percentages.set(name, percent)
@@ -191,6 +200,7 @@ async function downloadAchievementImages(
   appId: number,
   achievements: z.infer<typeof publicAchievement>[],
   fetcher: Fetcher,
+  controller: AbortController,
 ) {
   const filenames = new Set<string>()
   for (const { icon_achieved, icon_unachieved } of achievements) {
@@ -203,7 +213,6 @@ async function downloadAchievementImages(
   )
     throw new Error('Steam returned conflicting achievement icon filenames')
 
-  const controller = new AbortController()
   const pending = filenames.values()
   const images = new Map<string, Uint8Array>()
   async function downloadIcons() {
@@ -212,12 +221,7 @@ async function downloadAchievementImages(
       const url = `https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/${appId}/${filename}`
       const response = await fetchSteamFile(fetcher, url, controller.signal)
       const bytes = Buffer.from(await response.arrayBuffer())
-      // VS26 only decodes PNG and JPEG, even if a CDN sends a successful response.
-      const signature = filename.toLowerCase().endsWith('.png')
-        ? pngSignature
-        : jpegSignature
-      if (!bytes.subarray(0, signature.length).equals(signature))
-        throw new Error(`Invalid image for ${filename}`)
+      validateIcon(filename, bytes)
       images.set(filename, bytes)
     }
   }
@@ -235,5 +239,11 @@ async function downloadAchievementImages(
   }
 }
 
-const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
-const jpegSignature = Buffer.from([255, 216, 255])
+function validateIcon(filename: string, bytes: Buffer) {
+  try {
+    if (filename.toLowerCase().endsWith('.png')) PNG.sync.read(bytes)
+    else decodeJpeg(bytes, { formatAsRGBA: false, tolerantDecoding: false })
+  } catch (cause) {
+    throw new Error(`Invalid image for ${filename}`, { cause })
+  }
+}

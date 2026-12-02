@@ -122,6 +122,8 @@ Generate in a staging directory and validate the base files and referenced
 assets before publishing. Serialize writes to the same output and recover an
 interrupted publication before fetching fresh metadata. On same-AppID
 regeneration, retain unmanaged files and custom or edited controller bindings.
+If an older interrupted run left a staging directory without an ownership
+marker, generation leaves it untouched and reports its location.
 Keep existing optional data on a failed refresh, including richer achievement
 fields when their source is unavailable. Remove stale generated achievement
 files only on confirmed absence; a Community page can return HTTP 200 with an
