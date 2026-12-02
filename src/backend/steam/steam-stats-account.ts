@@ -19,6 +19,7 @@ const clientTokenClaims = z.object({
   exp: z.int().positive(),
 })
 const steamError = z.object({ eresult: z.number() })
+const expiredSession = 'The saved Steam session expired. Sign in again.'
 
 type SteamLogin = Pick<
   LoginSession,
@@ -52,7 +53,7 @@ export class SteamStatsAccount {
   #status: SteamStatsSignIn = { status: 'signed-out', error: null }
   #attempt: LoginAttempt | undefined
   #restored: Promise<void> | undefined
-  #credential: Credential | undefined
+  #credential: (Credential & { expiresAt: number }) | undefined
   #saving: Promise<void> | undefined
   #signingOut = false
   #shuttingDown = false
@@ -72,14 +73,29 @@ export class SteamStatsAccount {
 
   async status(): Promise<SteamStatsSignIn> {
     await this.#restore()
-    return this.#status
+    const status = this.#status
+    if (this.#credentialExpired()) {
+      if (status.status === 'signed-in')
+        return { status: 'expired', error: expiredSession }
+      if (status.status === 'signed-out')
+        return { status: 'expired', error: status.error ?? expiredSession }
+    }
+    return status
   }
 
   async start(accountName: string, password: string): Promise<void> {
     await this.#restore()
     if (this.#shuttingDown) throw new Error('Application is shutting down.')
-    if (this.#attempt || this.#signingOut || this.#credential)
+    if (
+      this.#attempt ||
+      this.#signingOut ||
+      (this.#credential && !this.#credentialExpired())
+    )
       throw new Error('Cancel the current sign-in or sign out first.')
+    if (this.#credential) {
+      this.#session.abort()
+      this.#session = new AbortController()
+    }
 
     const login = this.createLogin()
     const attempt = { login, codePending: false }
@@ -155,14 +171,9 @@ export class SteamStatsAccount {
   async session() {
     await this.#restore()
     if (!this.#credential || this.#signingOut || this.#shuttingDown) return
-    const token = this.#credential.refreshToken
-    const expires = steamTokenExpiry(token)
-    if (expires <= Date.now())
-      throw new Error(
-        'The saved Steam session expired. Sign out and sign in again.',
-      )
+    if (this.#credentialExpired()) throw new Error(expiredSession)
     return {
-      refreshToken: token,
+      refreshToken: this.#credential.refreshToken,
       signal: this.#session.signal,
     }
   }
@@ -181,8 +192,10 @@ export class SteamStatsAccount {
         if (value === null) return
         try {
           const credential = credentialSchema.parse(JSON.parse(value))
-          steamTokenExpiry(credential.refreshToken)
-          this.#setCredential(credential)
+          this.#setCredential(
+            credential,
+            steamTokenExpiry(credential.refreshToken),
+          )
         } catch {
           this.#status = {
             status: 'signed-out',
@@ -256,9 +269,9 @@ export class SteamStatsAccount {
   async #save(attempt: LoginAttempt): Promise<void> {
     try {
       const credential = credentialSchema.parse(attempt.login)
-      steamTokenExpiry(credential.refreshToken)
+      const expiresAt = steamTokenExpiry(credential.refreshToken)
       await this.store.set(JSON.stringify(credential))
-      this.#setCredential(credential)
+      this.#setCredential(credential, expiresAt)
     } catch {
       this.#status = {
         status: 'signed-out',
@@ -269,8 +282,14 @@ export class SteamStatsAccount {
     }
   }
 
-  #setCredential(credential: Credential) {
-    this.#credential = credential
+  #credentialExpired(): boolean {
+    return (
+      this.#credential !== undefined && this.#credential.expiresAt <= Date.now()
+    )
+  }
+
+  #setCredential(credential: Credential, expiresAt: number) {
+    this.#credential = { ...credential, expiresAt }
     this.#status = { status: 'signed-in', accountName: credential.accountName }
   }
 }

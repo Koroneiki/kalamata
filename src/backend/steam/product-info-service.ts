@@ -19,8 +19,6 @@ interface PackageDiscovery {
 // Reuse startup metadata across UI consumers, not indefinitely across a Steam session.
 const PRODUCT_REUSE_MS = 60_000
 
-class UnknownSteamAppError extends Error {}
-
 class ProductBatch<T> {
   private readonly pending = new Map<number, Promise<T>>()
   private readonly pendingFresh = new Map<number, Promise<T>>()
@@ -359,8 +357,8 @@ export class ProductInfoService {
   ): Promise<ProductInfo[]> {
     const products = await Promise.all(
       appIds.map((id) =>
-        this.getProductInfo(id, fresh).catch((error) => {
-          if (!(error instanceof UnknownSteamAppError)) reportFailure?.(id)
+        this.getProductInfo(id, fresh).catch(() => {
+          reportFailure?.(id)
           return null
         }),
       ),
@@ -560,13 +558,8 @@ function readProductInfo(
   result: SteamUser.ProductInfo,
   appId: number,
 ): ProductInfo | Error {
-  if (result.unknownApps.includes(appId)) {
-    return new UnknownSteamAppError(
-      `Steam returned no product information for app ${appId}`,
-    )
-  }
   const product = result.apps[appId]
-  if (!product) {
+  if (!product || result.unknownApps.includes(appId)) {
     return new Error(`Steam returned no product information for app ${appId}`)
   }
   try {

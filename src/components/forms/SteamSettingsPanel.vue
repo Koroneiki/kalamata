@@ -84,6 +84,14 @@ const {
     await refreshSignIn()
   },
 })
+const signInMessage = computed(() => {
+  const status = signIn.value
+  const statusError = status && 'error' in status ? status.error : null
+  const requestErrors = [signInError.value, actionError.value].map(
+    (error) => error?.message,
+  )
+  return [...requestErrors, statusError].find(Boolean)
+})
 const {
   mutate: generate,
   data: output,
@@ -131,7 +139,7 @@ const statsLabels = {
     </div>
     <div class="border-border border-t p-4 sm:p-5">
       <form
-        v-if="signIn?.status === 'signed-out'"
+        v-if="signIn?.status === 'signed-out' || signIn?.status === 'expired'"
         class="space-y-3"
         autocomplete="off"
         @submit.prevent="changeSignIn('start')"
@@ -159,6 +167,15 @@ const statsLabels = {
         <Button type="submit" variant="outline" :disabled="changingSignIn"
           >Sign in to Steam</Button
         >
+        <Button
+          v-if="signIn.status === 'expired'"
+          type="button"
+          variant="ghost"
+          :disabled="changingSignIn"
+          @click="changeSignIn('signOut')"
+        >
+          Clear saved sign-in
+        </Button>
       </form>
 
       <template v-else-if="signIn?.status === 'signed-in'">
@@ -242,19 +259,11 @@ const statsLabels = {
         Checking Steam sign-in…
       </p>
       <p
-        v-if="
-          signInError ||
-          actionError ||
-          (signIn && 'error' in signIn && signIn.error)
-        "
+        v-if="signInMessage"
         class="text-destructive mt-3 text-sm"
         role="alert"
       >
-        {{
-          signInError?.message ||
-          actionError?.message ||
-          (signIn && 'error' in signIn && signIn.error)
-        }}
+        {{ signInMessage }}
       </p>
     </div>
     <div class="border-border border-t p-4 sm:p-5">

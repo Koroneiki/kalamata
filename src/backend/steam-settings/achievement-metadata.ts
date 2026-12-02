@@ -76,7 +76,6 @@ export interface AchievementFiles {
     unlock_percentage?: number
   }>
   images: ReadonlyMap<string, Uint8Array>
-  percentagesRefreshed: boolean
 }
 
 export const achievementTranslations = z
@@ -115,7 +114,7 @@ export async function loadAchievementSettings(appId: number, fetcher: Fetcher) {
       entries.some((entry) => entry.unlock_percentage === undefined)
     )
       warnings.push('Steam global achievement unlock rates unavailable.')
-    files = { entries, images, percentagesRefreshed: percentages !== undefined }
+    files = { entries, images }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
     warnings.push(`Achievement files unavailable: ${reason}`)

@@ -47,7 +47,7 @@ const intDefault = decimal
     integerText.test(value) ? value : String(Number(value)),
   )
 const statName = z.string().min(1)
-const achievementProgress = z.object({
+export const achievementProgress = z.object({
   min_val: decimal,
   max_val: decimal,
   value: z.object({ operation: z.literal('statvalue'), operand1: statName }),
@@ -63,10 +63,10 @@ const achievementBit = z.object({
     .optional()
     .catch(undefined),
 })
-export type SchemaAchievements = ReadonlyMap<
-  string,
-  z.infer<typeof achievementBit>
->
+export interface SchemaAchievements {
+  byName: ReadonlyMap<string, z.infer<typeof achievementBit>>
+  statNames: ReadonlySet<string>
+}
 const statEntry = z.object({
   type: wireNumber
     .transform((value) => statTypes.get(value))
@@ -164,7 +164,10 @@ function parseStatsSchema(appId: number, binary: Buffer): SteamStats {
   return {
     definitions,
     aggregated,
-    achievements: parseAchievementBits(entries, exactNames),
+    achievements: {
+      byName: parseAchievementBits(entries, exactNames),
+      statNames: exactNames,
+    },
   }
 }
 

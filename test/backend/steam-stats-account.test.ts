@@ -3,15 +3,19 @@ import { EventEmitter } from 'node:events'
 import { EAuthSessionGuardType, EResult } from 'steam-session'
 import { SteamStatsAccount } from '../../src/backend/steam/steam-stats-account.ts'
 
-const claims = Buffer.from(
-  JSON.stringify({
-    iss: 'steam',
-    aud: ['client'],
-    sub: '76561198000000000',
-    exp: Math.floor(Date.now() / 1000) + 3600,
-  }),
-).toString('base64url')
-const token = `header.${claims}.signature`
+function tokenWithExpiry(exp: number) {
+  const claims = Buffer.from(
+    JSON.stringify({
+      iss: 'steam',
+      aud: ['client'],
+      sub: '76561198000000000',
+      exp,
+    }),
+  ).toString('base64url')
+  return `header.${claims}.signature`
+}
+
+const token = tokenWithExpiry(Math.floor(Date.now() / 1000) + 3600)
 
 class TestLogin extends EventEmitter {
   readonly accountName = 'account'
@@ -129,4 +133,29 @@ test('a malformed saved sign-in can be replaced or removed', async () => {
   await store.set('{}')
   await new SteamStatsAccount(store).signOut()
   expect(await store.get()).toBeNull()
+})
+
+test('an expired saved sign-in is shown before generation and can be replaced directly', async () => {
+  const store = testStore()
+  await store.set(
+    JSON.stringify({
+      accountName: 'account',
+      refreshToken: tokenWithExpiry(1),
+    }),
+  )
+  const login = new TestLogin()
+  const account = new SteamStatsAccount(store, () => login)
+
+  expect(await account.status()).toMatchObject({
+    status: 'expired',
+    error: expect.stringContaining('Sign in again'),
+  })
+  await expect(account.session()).rejects.toThrow('expired')
+
+  await account.start('account', 'one-time-password')
+  login.emit('authenticated')
+  await account.shutdown()
+  expect((await new SteamStatsAccount(store).session())?.refreshToken).toBe(
+    token,
+  )
 })

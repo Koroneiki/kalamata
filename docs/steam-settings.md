@@ -31,7 +31,7 @@ endpoints without reading a local Steam installation.
 - **`supported_languages.txt`, `depots.txt`:** One deduplicated Steam language
   token or numeric depot ID per line. Include depots exposed for the app and its
   listed DLC. On a partial DLC refresh, keep the same AppID's known depot IDs
-  and reuse existing DLC names for the entries that failed to refresh.
+  and reuse existing names for DLC that Steam still lists but cannot resolve.
 - **`branches.json`:** Array of branch objects: `name` and, where available,
   `description`, `protected`, `build_id`, and `time_updated`. Put `public` first
   when present.
@@ -67,8 +67,8 @@ reject duplicate identifiers.
 - `unlock_percentage` is an optional number from 0 to 100. Join
   `GetGlobalAchievementPercentagesForApp/v2` by achievement API name, or use the
   Community page's embedded `globalpercentages` joined by `internal_key`.
-  If neither source can supply a rate during an outage, retain the last known
-  rate for the same achievement when available.
+  If neither source supplies a rate for an achievement, retain its last known
+  rate when available.
 - `progress` links an achievement to an actual stat. For a `statvalue` rule,
   emit `value.operation`, `value.operand1` (the stat's API name), and `min_val`
   and `max_val` as numeric strings. For example, Portal's
@@ -94,15 +94,18 @@ and [Achievements' Community parser][community] for reference.
   `steam_misc/app_backup/app_backup.zip`. Kalamata uses the same schema request
   with its own Steam sign-in, trying the signed-in account first and public
   owner candidates if needed. The desktop generator uses a refresh token saved
-  in the OS credential store. Public metadata still uses the anonymous session.
+  in the OS credential store and prompts for sign-in again if the token expires.
+  Public metadata still uses the anonymous session.
   Anonymous probes of `ClientGetUserStats` and
   `Player.GetUserStats` did not return schemas for Forza Horizon 6, The Last
   of Us Part II Remastered, Cat Quest III, or Portal 2. Steam's
   [documented stats API][steam-stats] omits stat types and can lose defaults.
   The terminal command stays anonymous. Both entry points preserve existing
   `stats.json` and the progress rules and translations of matching achievement
-  API names when the schema is unavailable. See the [VS26 stats
-  reader][stats-reader] for the output contract.
+  API names when the schema is unavailable. If a valid schema omits a public
+  achievement, preserve its existing progress rule while the linked stat is
+  still present. See the [VS26 stats reader][stats-reader] for the output
+  contract.
 - **`items.json`:** Optional inventory definitions keyed by Steam item
   definition ID, with item attributes in the VS26 format. Inventory uses a
   separate source from product info and stats: like [GSE's successor][inventory],

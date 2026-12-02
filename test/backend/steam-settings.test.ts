@@ -142,6 +142,7 @@ test('generates published metadata and retains known DLC and inventory data on p
   let catalogEmpty = false
   let dlcUnavailable = false
   let storeUnavailable = false
+  let storeHasName = true
   const session = {
     getClient: async () =>
       ({
@@ -182,7 +183,9 @@ test('generates published metadata and retains known DLC and inventory data on p
         : Response.json({
             response: {
               store_items: [
-                { appid: 203, success: 1, name: 'Store-only add-on' },
+                storeHasName
+                  ? { appid: 203, success: 1, name: 'Store-only add-on' }
+                  : { appid: 203, success: 15 },
               ],
             },
           })
@@ -241,7 +244,9 @@ test('generates published metadata and retains known DLC and inventory data on p
       { name: 'public', build_id: 23, time_updated: 12345 },
       { name: 'beta', protected: true },
     ])
-    expect(warnings).toHaveLength(1)
+    expect(warnings).toContain(
+      'Some Steam DLC metadata was unavailable during generation.',
+    )
     expect(await readdir(join(steamSettingsDirectory, 'controller'))).toEqual([
       'glyphs',
     ])
@@ -309,10 +314,37 @@ test('generates published metadata and retains known DLC and inventory data on p
 
     dlcUnavailable = false
     storeUnavailable = false
+    storeHasName = false
     apps.delete(200)
-    await generateSteamSettings(100, root, defaults, products, session, fetcher)
+    apps.set(203, { common: {} })
+    const partial = await generateSteamSettings(
+      100,
+      root,
+      defaults,
+      products,
+      session,
+      fetcher,
+    )
+    expect(partial.warnings).toContain(
+      'Some Steam DLC metadata was unavailable during generation.',
+    )
     expect(await read('configs.app.ini')).toContain(
-      '200=Unknown Steam app 200\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Updated add-on',
+      "200='First add-on'\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Updated add-on",
+    )
+    expect(await read('depots.txt')).toBe('101\n102\n202\n301\n')
+
+    storeHasName = true
+    apps.set(100, { ...apps.get(100), extended: { listofdlc: '203' } })
+    products.clear(100)
+    await generateSteamSettings(100, root, defaults, products, session, fetcher)
+    expect(savedIniSection(await read('configs.app.ini'), 'app::dlcs')).toEqual(
+      [
+        '[app::dlcs]',
+        'unlock_all=0',
+        '#1234=Example DLC',
+        '203=Store-only add-on',
+        '300=Updated add-on',
+      ],
     )
     expect(await read('depots.txt')).toBe('101\n102\n301\n')
 
@@ -546,7 +578,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
       await readFile(join(settings, 'controller', 'glyphs', 'button.png')),
     ).toEqual(icon)
 
-    embeddedRates = { '10': '23.5', '11': 0 }
+    embeddedRates = { '10': '23.5', '11': 7.5 }
     includeMissingIcons = true
     const withFallbacks = await generate()
     expect(withFallbacks.warnings).not.toContainEqual(
@@ -556,12 +588,21 @@ test('refreshes achievements and their icons as a group and keeps previous files
       await readFile(manifest, 'utf8'),
     )
     expect(withEmbeddedRate.unlock_percentage).toBe(23.5)
-    expect(missingIcons.unlock_percentage).toBe(0)
+    expect(missingIcons.unlock_percentage).toBe(7.5)
     const unlocked = await readFile(join(settings, missingIcons.icon))
     const locked = await readFile(join(settings, missingIcons.icon_gray))
     expect(unlocked.subarray(0, 8)).toEqual(icon.subarray(0, 8))
     expect(locked.subarray(0, 8)).toEqual(icon.subarray(0, 8))
     expect(unlocked).not.toEqual(locked)
+
+    serveRates = true
+    embeddedRates = undefined
+    await generate()
+    const partialRates = JSON.parse(await readFile(manifest, 'utf8'))
+    expect(partialRates).toMatchObject([
+      { name: 'ACH.TEST', unlock_percentage: 0 },
+      { name: 'ACH.NO_ICONS', unlock_percentage: 7.5 },
+    ])
 
     noAchievements = true
     await writeFile(join(settings, 'img', 'manual.png'), icon)
@@ -662,8 +703,7 @@ test('generates typed stats, progress, and translations and retains them on sche
       ...Object.entries(fields).map(([key, value]) => field(key, value)),
       ...children,
     )
-  const stats = node(
-    'stats',
+  const typedStats = [
     stat(0, {
       name: 'Exact.Stat_INT',
       type: '1',
@@ -672,48 +712,53 @@ test('generates typed stats, progress, and translations and retains them on sche
     }),
     stat(1, { name: 'local.float', type: 'FLOAT', default: '2.50' }),
     stat(2, { name: 'TestState_AVGRATE', type: '3' }),
-    stat(
-      3,
-      { type: 'ACHIEVEMENTS' },
+  ]
+  const measure = node(
+    '0',
+    field('name', 'ACH_MEASURE'),
+    node(
+      'display',
       node(
-        'bits',
-        node(
-          '0',
-          field('name', 'ACH_MEASURE'),
-          node(
-            'display',
-            node(
-              'name',
-              field('english', 'Older title'),
-              field('german', 'Erfolg'),
-              field('token', 'ACH_TITLE'),
-            ),
-            node('desc', field('german', 'Über den Erfolg')),
-          ),
-          node(
-            'progress',
-            field('min_val', '0'),
-            field('max_val', '42'),
-            node(
-              'value',
-              field('operation', 'statvalue'),
-              field('operand1', 'Exact.Stat_INT'),
-            ),
-          ),
-        ),
-        node(
-          '1',
-          field('name', 'ACH_PLAIN'),
-          node(
-            'display',
-            node('name', field('german', 'Ohne Fortschritt')),
-            node('desc', field('english', 'Signed-in description')),
-          ),
-        ),
+        'name',
+        field('english', 'Older title'),
+        field('german', 'Erfolg'),
+        field('token', 'ACH_TITLE'),
+      ),
+      node('desc', field('german', 'Über den Erfolg')),
+    ),
+    node(
+      'progress',
+      field('min_val', '0'),
+      field('max_val', '42'),
+      node(
+        'value',
+        field('operation', 'statvalue'),
+        field('operand1', 'Exact.Stat_INT'),
       ),
     ),
   )
-  const validSchema = Buffer.concat([node(String(appId), stats), Buffer.of(8)])
+  const plain = node(
+    '1',
+    field('name', 'ACH_PLAIN'),
+    node(
+      'display',
+      node('name', field('german', 'Ohne Fortschritt')),
+      node('desc', field('english', 'Signed-in description')),
+    ),
+  )
+  const makeSchema = (id: number, stats: Buffer[], ...bits: Buffer[]) =>
+    Buffer.concat([
+      node(
+        String(id),
+        node(
+          'stats',
+          ...stats,
+          stat(3, { type: 'ACHIEVEMENTS' }, node('bits', ...bits)),
+        ),
+      ),
+      Buffer.of(8),
+    ])
+  const validSchema = makeSchema(appId, typedStats, measure, plain)
 
   try {
     const { steamSettingsDirectory } = await generateSteamSettings(
@@ -786,7 +831,7 @@ test('generates typed stats, progress, and translations and retains them on sche
     schema = undefined
     await generate()
     expect(await readFile(output, 'utf8')).toBe(typed)
-    schema = Buffer.concat([node('400', stats), Buffer.of(8)])
+    schema = makeSchema(400, typedStats, measure, plain)
     const mismatched = await generate()
     expect(mismatched.warnings.join('\n')).toContain('does not match AppID 620')
     expect(await readFile(output, 'utf8')).toBe(typed)
@@ -810,6 +855,28 @@ test('generates typed stats, progress, and translations and retains them on sche
     expect(JSON.parse(await readFile(output, 'utf8'))).toEqual(
       JSON.parse(typed).map((stat: object) => ({ ...stat, global: '0' })),
     )
+
+    schema = makeSchema(appId, typedStats, plain)
+    await generate()
+    expect((await readAchievements())[0]).toMatchObject({
+      displayName: { english: title, german: 'Erfolg' },
+      progress,
+    })
+
+    schema = makeSchema(appId, typedStats.slice(1), plain)
+    await generate()
+    expect((await readAchievements())[0]).not.toHaveProperty('progress')
+
+    schema = validSchema
+    await generate()
+    schema = makeSchema(
+      appId,
+      typedStats,
+      node('0', field('name', 'ACH_MEASURE')),
+      plain,
+    )
+    await generate()
+    expect((await readAchievements())[0]).not.toHaveProperty('progress')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

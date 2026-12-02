@@ -40,6 +40,7 @@ import { loadInventorySettings } from './inventory-metadata.ts'
 import { publishSteamSettings } from './publication.ts'
 import { readSavedSettingsFile } from './saved-settings.ts'
 import {
+  achievementProgress,
   loadStatsSettings,
   type SchemaAchievements,
   type StatsSchemaSource,
@@ -213,10 +214,7 @@ async function stageAchievements(
         return {
           ...mergeAchievement(entry, schema, previous, entry),
           unlock_percentage:
-            entry.unlock_percentage ??
-            (files.percentagesRefreshed
-              ? undefined
-              : previous?.unlock_percentage),
+            entry.unlock_percentage ?? previous?.unlock_percentage,
         }
       })
     : saved &&
@@ -239,7 +237,8 @@ function mergeAchievement(
   saved: z.infer<typeof savedAchievement> | undefined,
   community?: AchievementFiles['entries'][number],
 ) {
-  const { display, progress } = schema?.get(entry.name) ?? {}
+  const achievement = schema?.byName.get(entry.name)
+  const { display } = achievement ?? {}
   const { name: localizedName, desc: localizedDescription } = display ?? {}
   const { displayName, description } = community ?? {}
   return {
@@ -254,8 +253,21 @@ function mergeAchievement(
       localizedDescription,
       saved?.description,
     ),
-    progress: schema ? progress : saved?.progress,
+    progress: achievement
+      ? achievement.progress
+      : retainedProgress(saved, schema?.statNames),
   }
+}
+
+function retainedProgress(
+  saved: z.infer<typeof savedAchievement> | undefined,
+  statNames: ReadonlySet<string> | undefined,
+) {
+  const progress = saved?.progress
+  if (!statNames) return progress
+  // An omitted achievement is not evidence that its progress rule was removed.
+  const rule = achievementProgress.safeParse(progress).data
+  if (rule && statNames.has(rule.value.operand1)) return progress
 }
 
 async function writeAchievementImages(

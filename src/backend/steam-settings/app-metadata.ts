@@ -171,7 +171,7 @@ export async function buildDlcSettings(
     existing && listedDlcAppIds.length
       ? await readSavedDlcSettings(existing)
       : undefined
-  const { entries, storeUnavailable } = await buildDlcLabels(
+  const { entries, namesUnavailable } = await buildDlcLabels(
     dlc,
     previous?.names,
     fetcher,
@@ -189,14 +189,14 @@ export async function buildDlcSettings(
     entries,
     depots: [...depots].sort((left, right) => left - right),
     warnings:
-      failedDlcAppIds.length || storeUnavailable
+      failedDlcAppIds.length || namesUnavailable
         ? ['Some Steam DLC metadata was unavailable during generation.']
         : [],
   }
 }
 
 async function buildDlcLabels(
-  { listedDlcAppIds, dlcProducts, failedDlcAppIds }: ListedDlcInfo,
+  { listedDlcAppIds, dlcProducts }: ListedDlcInfo,
   previous: ReadonlyMap<number, string> | undefined,
   fetcher: Fetcher,
 ) {
@@ -213,18 +213,16 @@ async function buildDlcLabels(
         .getAppNames(unresolved, AbortSignal.timeout(steamMetadataTimeoutMs))
         .catch(() => undefined)
     : new Map<number, string>()
-  const failedNames = new Set(storeNames ? failedDlcAppIds : unresolved)
   return {
     entries: listedDlcAppIds.map((id) => {
-      const saved = failedNames.has(id) ? previous?.get(id) : undefined
       const name =
         names.get(id) ||
         storeNames?.get(id) ||
-        saved ||
+        previous?.get(id) ||
         `Unknown Steam app ${id}`
       return `${id}=${dlcLabel(name)}`
     }),
-    storeUnavailable: !storeNames,
+    namesUnavailable: unresolved.some((id) => !storeNames?.has(id)),
   }
 }
 

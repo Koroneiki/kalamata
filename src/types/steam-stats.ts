@@ -4,6 +4,7 @@ const guardMethod = z.enum(['email', 'app']).nullable()
 
 export const steamStatsSignInSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('signed-out'), error: z.string().nullable() }),
+  z.object({ status: z.literal('expired'), error: z.string() }),
   z.object({ status: z.literal('starting') }),
   z.object({
     status: z.literal('guard'),
