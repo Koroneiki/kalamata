@@ -47,10 +47,14 @@ Use a dedicated output directory per AppID. Kalamata only replaces a nonempty
 `steam_settings` directory when its `steam_appid.txt` matches. Regenerating
 keeps files the generator doesn't manage, including custom or edited
 controller bindings. A retry recovers an interrupted publish before fetching
-fresh metadata. Keep the `.steam_settings.lock` file alongside `steam_settings`
-so concurrent runs share the same lock.
+fresh metadata. The per-output lock lives at
+`installations/<output-path-hash>/steam-settings.lock` in Kalamata's user-data
+directory. Use the same user-data directory for desktop and CLI runs targeting
+the same output.
 
-If Steam's public achievement data or a referenced icon is unavailable, the
-previous achievement files are kept. A confirmed empty schema removes them.
+Achievement images are stored directly in `steam_settings/img`. A successful
+refresh replaces the old `img/kalamata-achievements` layout and keeps unrelated
+images. If Steam's public achievement data or a referenced icon is unavailable,
+the previous achievement files are kept. A confirmed empty schema removes them.
 Unlock rates are optional. When inventory definitions are available, Kalamata
 seeds one of each item unless a starting inventory file already exists.

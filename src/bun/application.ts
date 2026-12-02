@@ -372,6 +372,7 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         return steam.generateSettings(
           appId,
           join(directory, String(appId)),
+          database.dataRoot,
           defaults,
           getSignedInSteamStats,
         )

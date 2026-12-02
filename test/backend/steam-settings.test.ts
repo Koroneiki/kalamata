@@ -6,6 +6,7 @@ import {
   readdir,
   rename,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -198,8 +199,14 @@ test('generates published metadata and retains known DLC and inventory data on p
     return emptyAchievements(input, init)
   }
   const products = new ProductInfoService(session)
-  const options = { defaults, products, session, fetcher }
   const root = await mkdtemp(join(tmpdir(), 'kalamata-steam-settings-'))
+  const options = {
+    dataRoot: join(root, 'data'),
+    defaults,
+    products,
+    session,
+    fetcher,
+  }
   try {
     const { steamSettingsDirectory, warnings } = await generateSteamSettings(
       100,
@@ -350,10 +357,12 @@ test('generates published metadata and retains known DLC and inventory data on p
 
 test('adopts an empty settings directory and rejects unverified or different AppIDs', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-output-'))
+  const output = join(root, 'output')
   const appId = 400
   const ini = new Map(defaults.ini)
   ini.set('configs.user.ini', '[user::general]\naccount_name=Example\n')
   const options = {
+    dataRoot: join(root, 'data'),
     defaults: { ...defaults, ini },
     products: {
       getProductInfo: async (id: number): Promise<ProductInfo> => ({
@@ -374,17 +383,17 @@ test('adopts an empty settings directory and rejects unverified or different App
     },
     fetcher: emptyAchievements,
   }
-  const sparseSettings = join(root, 'steam_settings')
+  const sparseSettings = join(output, 'steam_settings')
   const manual = join(sparseSettings, 'leaderboards.txt')
   try {
     await mkdir(sparseSettings, { recursive: true })
     await writeFile(manual, 'unverified\n')
-    await expect(generateSteamSettings(appId, root, options)).rejects.toThrow(
+    await expect(generateSteamSettings(appId, output, options)).rejects.toThrow(
       'Choose a different output folder',
     )
     expect(await readFile(manual, 'utf8')).toBe('unverified\n')
     await rm(manual)
-    await generateSteamSettings(appId, root, options)
+    await generateSteamSettings(appId, output, options)
     expect(
       await readFile(join(sparseSettings, 'steam_appid.txt'), 'utf8'),
     ).toBe('400\n')
@@ -403,10 +412,7 @@ test('adopts an empty settings directory and rejects unverified or different App
     expect(
       await readFile(join(sparseSettings, 'configs.app.ini'), 'utf8'),
     ).not.toMatch(/^(?:\d+|dir\d+)=/mu)
-    expect((await readdir(root)).sort()).toEqual([
-      '.steam_settings.lock',
-      'steam_settings',
-    ])
+    expect(await readdir(output)).toEqual(['steam_settings'])
 
     const user = await readFile(
       join(sparseSettings, 'configs.user.ini'),
@@ -414,7 +420,7 @@ test('adopts an empty settings directory and rejects unverified or different App
     )
     expect(savedIniSection(user, 'user::saves')).toContain('local_save_path=')
     await writeFile(manual, 'custom\n')
-    await expect(generateSteamSettings(100, root, options)).rejects.toThrow(
+    await expect(generateSteamSettings(100, output, options)).rejects.toThrow(
       'Choose a different output folder',
     )
     expect(await readFile(manual, 'utf8')).toBe('custom\n')
@@ -513,6 +519,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
   try {
     const generate = () =>
       generateSteamSettings(appId, root, {
+        dataRoot: join(root, 'data'),
         defaults,
         products,
         session,
@@ -520,6 +527,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
       })
     const { steamSettingsDirectory: settings } = await generate()
     const manifest = join(settings, 'achievements.json')
+    const images = join(settings, 'img')
     const first = await readFile(manifest, 'utf8')
     const [entry] = JSON.parse(first)
     expect(entry).toEqual({
@@ -527,8 +535,8 @@ test('refreshes achievements and their icons as a group and keeps previous files
       displayName: 'Test achievement',
       description: 'Finish the test',
       hidden: '1',
-      icon: 'img/kalamata-achievements/color.png',
-      icon_gray: 'img/kalamata-achievements/gray.png',
+      icon: 'img/color.png',
+      icon_gray: 'img/gray.png',
       unlock_percentage: 0,
     })
     expect(await readFile(join(settings, entry.icon))).toEqual(icon)
@@ -543,6 +551,14 @@ test('refreshes achievements and their icons as a group and keeps previous files
     )
     expect(await readFile(manifest, 'utf8')).toBe(first)
 
+    // Settings produced before the layout change may still reference nested art.
+    const legacyIcon = 'img/kalamata-achievements/color.png'
+    await mkdir(join(images, 'kalamata-achievements'))
+    await rename(join(settings, entry.icon), join(settings, legacyIcon))
+    const legacy = JSON.stringify([{ ...entry, icon: legacyIcon }])
+    await writeFile(manifest, legacy)
+    await writeFile(join(images, 'manual.png'), 'custom image')
+
     servePage = true
     brokenIcon = true
     unlockedIcon = 'new.png'
@@ -550,25 +566,35 @@ test('refreshes achievements and their icons as a group and keeps previous files
     expect(incomplete.warnings).toContainEqual(
       expect.stringContaining('gray.png'),
     )
-    expect(await readFile(manifest, 'utf8')).toBe(first)
+    expect(await readFile(manifest, 'utf8')).toBe(legacy)
+    expect(await readFile(join(settings, legacyIcon))).toEqual(icon)
     expect(await readFile(join(settings, entry.icon_gray))).toEqual(icon)
-    expect(
-      await readdir(join(settings, 'img', 'kalamata-achievements')),
-    ).not.toContain('new.png')
+    expect(await readdir(images)).not.toContain('new.png')
 
     brokenIcon = false
     serveRates = false
     embeddedRates = undefined
+    const newIcon = join(images, 'new.png')
+    await writeFile(newIcon, 'custom image at a conflicting path')
+    await expect(generate()).rejects.toThrow('new.png')
+    expect(await readFile(manifest, 'utf8')).toBe(legacy)
+    expect(await readFile(newIcon, 'utf8')).toBe(
+      'custom image at a conflicting path',
+    )
+    await writeFile(newIcon, icon)
     const refreshed = await generate()
     expect(refreshed.warnings).toContainEqual(
       expect.stringContaining('unlock rates unavailable'),
     )
     const [updated] = JSON.parse(await readFile(manifest, 'utf8'))
     expect(updated.unlock_percentage).toBe(0)
+    expect(updated.icon).toBe('img/new.png')
     expect(await readFile(join(settings, updated.icon))).toEqual(icon)
-    expect(
-      await readdir(join(settings, 'img', 'kalamata-achievements')),
-    ).not.toContain('color.png')
+    expect((await readdir(images)).sort()).toEqual([
+      'gray.png',
+      'manual.png',
+      'new.png',
+    ])
     expect(await readFile(join(settings, 'leaderboards.txt'), 'utf8')).toBe(
       'custom=1=1\n',
     )
@@ -603,13 +629,15 @@ test('refreshes achievements and their icons as a group and keeps previous files
     ])
 
     noAchievements = true
-    await writeFile(join(settings, 'img', 'manual.png'), icon)
     const emptied = await generate()
     expect(emptied.warnings).not.toContainEqual(
       expect.stringContaining('Achievement files unavailable'),
     )
     expect(await readdir(settings)).not.toContain('achievements.json')
-    expect(await readdir(join(settings, 'img'))).toEqual(['manual.png'])
+    expect(await readdir(images)).toEqual(['manual.png'])
+    expect(await readFile(join(images, 'manual.png'), 'utf8')).toBe(
+      'custom image',
+    )
   } finally {
     await removeTemporaryDirectory(root)
   }
@@ -673,8 +701,10 @@ test('generates typed stats, progress, and translations and retains them on sche
   }
   let schema: Buffer | undefined
   let schemaFailed = false
+  const dataRoot = join(root, 'data')
   const generate = () =>
     generateSteamSettings(appId, root, {
+      dataRoot,
       defaults,
       products,
       session,
@@ -760,7 +790,7 @@ test('generates typed stats, progress, and translations and retains them on sche
     const { steamSettingsDirectory } = await generateSteamSettings(
       appId,
       root,
-      { defaults, products, session, fetcher },
+      { dataRoot, defaults, products, session, fetcher },
     )
     const output = join(steamSettingsDirectory, 'stats.json')
     expect(await readdir(steamSettingsDirectory)).not.toContain('stats.json')
@@ -877,6 +907,8 @@ test('generates typed stats, progress, and translations and retains them on sche
 
 test('recovers interrupted settings before fetching and excludes a concurrent run', async () => {
   const root = await mkdtemp(join(tmpdir(), 'kalamata-settings-recovery-'))
+  const output = join(root, 'output')
+  const dataRoot = join(root, 'data')
   const appId = 620
   const product: ProductInfo = {
     appId,
@@ -896,8 +928,9 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
       throw new Error('No controller mapping')
     },
   }
-  const generate = (source = products) =>
-    generateSteamSettings(appId, root, {
+  const generate = (source = products, directory = output) =>
+    generateSteamSettings(appId, directory, {
+      dataRoot,
       defaults,
       products: source,
       session,
@@ -907,7 +940,7 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
     const { steamSettingsDirectory: settings } = await generate()
     const manualFile = join(settings, 'leaderboards.txt')
     await writeFile(manualFile, 'custom=1=1\n')
-    const stage = join(root, '.steam_settings.stage')
+    const stage = join(output, '.steam_settings.stage')
     const next = join(stage, 'next')
     await mkdir(next, { recursive: true })
     await writeFile(join(next, 'steam_appid.txt'), '999\n')
@@ -923,6 +956,12 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
 
     const entered = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<void>()
+    const alias = join(root, 'alias')
+    await symlink(
+      output,
+      alias,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    )
     const retry = generate({
       ...products,
       getProductInfo: async () => {
@@ -935,6 +974,9 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
       await Promise.race([entered.promise, retry])
       expect(await readFile(manualFile, 'utf8')).toBe('custom=1=1\n')
       await expect(generate()).rejects.toThrow('Another generator')
+      await expect(generate(products, alias)).rejects.toThrow(
+        'Another generator',
+      )
     } finally {
       finish.resolve()
       await expect(retry).rejects.toThrow('Steam unavailable')
@@ -942,10 +984,11 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
 
     await generate()
     expect(await readFile(manualFile, 'utf8')).toBe('custom=1=1\n')
-    expect((await readdir(root)).sort()).toEqual([
-      '.steam_settings.lock',
-      'steam_settings',
-    ])
+    expect(await readdir(output)).toEqual(['steam_settings'])
+    const installations = join(dataRoot, 'installations')
+    expect(await readdir(installations, { recursive: true })).toContainEqual(
+      expect.stringMatching(/^[a-f0-9]{64}[/\\]steam-settings\.lock$/u),
+    )
   } finally {
     await removeTemporaryDirectory(root)
   }
@@ -1006,7 +1049,13 @@ test('regeneration retains bindings on failed refresh and retires only unchanged
         )
       : emptyAchievements(input)
   const generate = () =>
-    generateSteamSettings(appId, root, { defaults, products, session, fetcher })
+    generateSteamSettings(appId, root, {
+      dataRoot: join(root, 'data'),
+      defaults,
+      products,
+      session,
+      fetcher,
+    })
   try {
     const { steamSettingsDirectory } = await generate()
     const controller = join(steamSettingsDirectory, 'controller')

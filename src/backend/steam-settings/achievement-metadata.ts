@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
 import { fetchSteamFile } from './steam-fetch.ts'
 
-export const achievementImagesPath = 'img/kalamata-achievements'
+export const achievementImagesPath = 'img'
 
 // Match the GSE tools' Steam asset pool.
 const iconDownloadConcurrency = 20

@@ -97,12 +97,14 @@ export class SteamService {
   async generateSettings(
     appId: number,
     outputParent: string,
+    dataRoot: string,
     defaults: SteamSettingsDefaults,
     readStatsSchema: StatsSchemaSource,
   ) {
     const { generateSteamSettings } =
       await import('./steam-settings/generator.ts')
     return generateSteamSettings(appId, outputParent, {
+      dataRoot,
       defaults,
       products: this.#products,
       session: this.#session,

@@ -47,6 +47,7 @@ import {
 } from './stats-metadata.ts'
 
 interface SteamSettingsOptions {
+  dataRoot: string
   defaults: SteamSettingsDefaults
   products: Pick<ProductInfoService, 'getProductInfo' | 'getListedDlcInfo'>
   session: Pick<SteamSession, 'getClient'>
@@ -60,8 +61,11 @@ export async function generateSteamSettings(
   options: SteamSettingsOptions,
 ) {
   const appId = steamIdSchema.parse(appIdInput)
-  return publishSteamSettings(outputParent, (next, destination) =>
-    generateStagedSettings(appId, next, destination, options),
+  return publishSteamSettings(
+    outputParent,
+    options.dataRoot,
+    (next, destination) =>
+      generateStagedSettings(appId, next, destination, options),
   )
 }
 
@@ -165,7 +169,7 @@ async function stageSettings(
 ) {
   for (const [path, content] of settings.files)
     await writeFile(join(next, path), content, { flag: 'wx' })
-  const replaceAchievementJson = await stageAchievements(
+  const replacedAchievements = await stageAchievements(
     next,
     existing,
     settings.achievements,
@@ -176,10 +180,10 @@ async function stageSettings(
       existing,
       next,
       settings.files,
-      replaceAchievementJson,
-      settings.achievements !== undefined,
+      replacedAchievements,
     )
   }
+  await writeAchievementImages(next, settings.achievements?.images)
   if (settings.actionSets)
     await writeControllerSettings(next, settings.actionSets)
   // A saved starting inventory may be user-edited; seed it only when absent.
@@ -198,9 +202,10 @@ async function stageAchievements(
   files: AchievementFiles | null | undefined,
   schema: SchemaAchievements | undefined,
 ) {
-  if (files === null) return true
-  if (!files && !schema) return false
+  if (files === undefined && !schema) return []
   const saved = existing ? await readSavedAchievements(existing) : undefined
+  const replaced = files === undefined ? [] : replacedAchievementImages(saved)
+  if (files === null) return ['achievements.json', ...replaced]
   // The signed-in schema can still enrich saved rows if the public refresh failed.
   const merged = files
     ? files.entries.map((entry) => {
@@ -215,14 +220,13 @@ async function stageAchievements(
       Array.from(saved.values(), (entry) =>
         mergeAchievement(entry, schema, entry),
       )
-  if (!merged) return false
-  await writeAchievementImages(next, files?.images)
+  if (!merged) return []
   await writeFile(
     join(next, 'achievements.json'),
     `${JSON.stringify(merged, null, 2)}\n`,
     { flag: 'wx' },
   )
-  return true
+  return ['achievements.json', ...replaced]
 }
 
 function mergeAchievement(
@@ -270,9 +274,18 @@ async function writeAchievementImages(
 ) {
   if (!images?.size) return
   const directory = join(next, achievementImagesPath)
-  await mkdir(directory, { recursive: true })
-  for (const [filename, content] of images)
-    await writeFile(join(directory, filename), content, { flag: 'wx' })
+  const entry = await lstat(directory, { throwIfNoEntry: false })
+  // Saved paths may be symlinks. Write only into the staged directory.
+  if (entry && !entry.isDirectory())
+    throw new Error(`Expected a directory at ${directory}`)
+  if (!entry) await mkdir(directory)
+  for (const [filename, content] of images) {
+    const path = join(directory, filename)
+    const previous = await lstat(path, { throwIfNoEntry: false })
+    // An untracked image can be reused if identical; never overwrite it.
+    if (previous?.isFile() && (await readFile(path)).equals(content)) continue
+    await writeFile(path, content, { flag: 'wx' })
+  }
 }
 
 function mergeAchievementText(
@@ -310,14 +323,30 @@ const savedText = z
   ])
   .optional()
   .catch(undefined)
+const savedIcon = z.string().optional().catch(undefined)
 const savedAchievement = z.looseObject({
   name: z.string(),
   displayName: savedText,
   description: savedText,
+  icon: savedIcon,
+  icon_gray: savedIcon,
   progress: z.unknown().optional(),
   unlock_percentage: z.number().optional().catch(undefined),
 })
 const savedAchievements = z.array(savedAchievement)
+
+function* replacedAchievementImages(
+  saved: Map<string, z.infer<typeof savedAchievement>> | undefined,
+) {
+  // Older releases kept their whole icon set in this reserved subdirectory.
+  yield 'img/kalamata-achievements'
+  for (const entry of saved?.values() ?? []) {
+    for (const path of [entry.icon, entry.icon_gray]) {
+      if (path && /^img\/[^/\\]+\.(?:jpe?g|png)$/iu.test(path))
+        yield path.toLowerCase()
+    }
+  }
+}
 
 async function readSavedAchievements(existing: string) {
   const json = await readSavedSettingsFile(existing, 'achievements.json')
@@ -352,8 +381,7 @@ async function preserveUnreplacedFiles(
   existing: string,
   next: string,
   files: ReadonlyMap<string, string>,
-  replaceAchievementJson: boolean,
-  replaceAchievementImages: boolean,
+  replacedAchievements: string[],
 ) {
   // Keep the previous optional files unless they have been refreshed.
   const regenerated = new Set([
@@ -361,9 +389,8 @@ async function preserveUnreplacedFiles(
     'branches.json',
     'depots.txt',
     'supported_languages.txt',
+    ...replacedAchievements,
   ])
-  if (replaceAchievementJson) regenerated.add('achievements.json')
-  if (replaceAchievementImages) regenerated.add(achievementImagesPath)
   await cp(existing, next, {
     recursive: true,
     verbatimSymlinks: true,

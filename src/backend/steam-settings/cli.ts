@@ -24,6 +24,7 @@ if (args.length === 1 && args[0] === '--help') {
   const session = new SteamSession()
   try {
     const result = await generateSteamSettings(appId.data, outputParent, {
+      dataRoot: userData,
       defaults: await readSteamSettingsDefaults(
         await resolveGbeSettingsExamples(userData),
       ),

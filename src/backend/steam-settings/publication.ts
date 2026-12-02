@@ -2,18 +2,21 @@ import {
   lstat,
   mkdir,
   readFile,
+  realpath,
   rename,
   rm,
   rmdir,
   writeFile,
 } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { installStateDirectory } from '../depot/install/internal-paths.ts'
 import { acquireFileLock } from '../shared/file-lock.ts'
 
 const stageOwner = 'Kalamata steam_settings publication v1\n'
 
 export async function publishSteamSettings<T>(
   outputParent: string,
+  dataRoot: string,
   stageSettings: (next: string, destination: string) => Promise<T>,
 ) {
   const parent = resolve(outputParent)
@@ -21,7 +24,12 @@ export async function publishSteamSettings<T>(
   const destination = join(parent, 'steam_settings')
   const stage = join(parent, '.steam_settings.stage')
   const owner = `${stage}.owner`
-  const lock = join(parent, '.steam_settings.lock')
+  // Resolve aliases before keying the app-data lock; the stage stays on the output volume.
+  const stateDirectory = installStateDirectory(dataRoot, await realpath(parent))
+  await mkdir(stateDirectory, { recursive: true })
+  if (!(await lstat(stateDirectory)).isDirectory())
+    throw new Error(`Expected a directory at ${stateDirectory}`)
+  const lock = join(stateDirectory, 'steam-settings.lock')
   const lockStat = await lstat(lock, { throwIfNoEntry: false })
   if (lockStat && !lockStat.isFile())
     throw new Error(`Expected a regular lock file at ${lock}`)
