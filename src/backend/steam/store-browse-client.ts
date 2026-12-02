@@ -12,16 +12,60 @@ export class StoreBrowseClient {
     appIds: number[],
     countryCode = 'US',
   ): Promise<Map<number, number[]>> {
+    const items = await this.getItems(
+      appIds,
+      { country_code: countryCode },
+      {
+        include_all_purchase_options: true,
+      },
+    )
+    const result = new Map<number, number[]>()
+    for (const rawItem of items) {
+      const item = usableStoreItemSchema.safeParse(rawItem)
+      if (!item.success) continue
+      const packageIds = [
+        ...new Set(
+          item.data.purchase_options.flatMap(({ packageid }) =>
+            packageid === undefined ? [] : [packageid],
+          ),
+        ),
+      ]
+      if (packageIds.length) result.set(item.data.appid, packageIds)
+    }
+    return result
+  }
+
+  async getAppNames(appIds: number[], signal: AbortSignal) {
+    const items = await this.getItems(
+      appIds,
+      { country_code: 'US', language: 'english' },
+      {},
+      signal,
+    )
+    const names = new Map<number, string>()
+    for (const rawItem of items) {
+      const item = namedStoreItemSchema.safeParse(rawItem)
+      if (item.success) names.set(item.data.appid, item.data.name)
+    }
+    return names
+  }
+
+  private async getItems(
+    appIds: number[],
+    context: { country_code: string; language?: string },
+    dataRequest: { include_all_purchase_options?: boolean },
+    signal?: AbortSignal,
+  ) {
     const url = new URL(STORE_BROWSE_URL)
     url.searchParams.set(
       'input_json',
       JSON.stringify({
         ids: appIds.map((appid) => ({ appid })),
-        context: { country_code: countryCode },
-        data_request: { include_all_purchase_options: true },
+        context,
+        data_request: dataRequest,
       }),
     )
-    const response = await this.fetcher(url)
+    const response = await this.fetcher(url, signal && { signal })
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
       const status = Number.isFinite(response.status)
@@ -35,20 +79,9 @@ export class StoreBrowseClient {
       throw new Error('Steam StoreBrowse returned invalid product information')
 
     const requested = new Set(appIds)
-    const result = new Map<number, number[]>()
-    for (const rawItem of parsed.data.response.store_items) {
-      const item = usableStoreItemSchema.safeParse(rawItem)
-      if (!item.success || !requested.has(item.data.appid)) continue
-      const packageIds = [
-        ...new Set(
-          item.data.purchase_options.flatMap(({ packageid }) =>
-            packageid === undefined ? [] : [packageid],
-          ),
-        ),
-      ]
-      if (packageIds.length) result.set(item.data.appid, packageIds)
-    }
-    return result
+    return parsed.data.response.store_items.filter((item) =>
+      requested.has(storeItemIdSchema.safeParse(item).data?.appid ?? 0),
+    )
   }
 }
 
@@ -68,6 +101,11 @@ const usableStoreItemSchema = z.looseObject({
   is_free: z.literal(false).optional(),
   unvailable_for_country_restriction: z.literal(false).optional(),
   purchase_options: z.array(purchaseOptionSchema).optional().default([]),
+})
+const storeItemIdSchema = z.object({ appid: steamIdSchema })
+const namedStoreItemSchema = storeItemIdSchema.extend({
+  success: z.literal(1),
+  name: z.string().trim().min(1),
 })
 const responseSchema = z.object({
   response: z.object({

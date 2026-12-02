@@ -1,13 +1,13 @@
 import type { Fetcher } from '../shared/network-diagnostics.ts'
 
-const requestTimeoutMs = 30_000
+export const steamMetadataTimeoutMs = 30_000
 
 export async function fetchSteamFile(
   fetcher: Fetcher,
   url: string,
   signal?: AbortSignal,
 ) {
-  const deadline = AbortSignal.timeout(requestTimeoutMs)
+  const deadline = AbortSignal.timeout(steamMetadataTimeoutMs)
   const response = await fetcher(url, {
     redirect: 'error',
     signal: signal ? AbortSignal.any([signal, deadline]) : deadline,

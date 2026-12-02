@@ -1,9 +1,12 @@
 import { z } from 'zod'
 import { steamIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
+import type { Fetcher } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
+import { StoreBrowseClient } from '../steam/store-browse-client.ts'
 import type { ProductInfo } from '../steam/types.ts'
 import { ufsSchema } from './cloud-directories.ts'
 import { readSavedSettingsFile, savedIniSection } from './saved-settings.ts'
+import { steamMetadataTimeoutMs } from './steam-fetch.ts'
 
 const text = z.string().trim().catch('')
 const flag = z
@@ -155,42 +158,80 @@ export function linkedDlcAppIds(app: AppMetadata, appId: number): number[] {
 }
 
 const dlcCommon = z.object({ common })
+type ListedDlcInfo = Awaited<ReturnType<ProductInfoService['getListedDlcInfo']>>
 
 export async function buildDlcSettings(
   baseProduct: ProductInfo,
-  {
-    listedDlcAppIds,
-    dlcProducts,
-    failedDlcAppIds,
-  }: Awaited<ReturnType<ProductInfoService['getListedDlcInfo']>>,
+  dlc: ListedDlcInfo,
   existing: string | undefined,
+  fetcher: Fetcher,
 ) {
-  const names = new Map(
-    dlcProducts.map((product) => [
-      product.appId,
-      // DLC names are single-line INI values; don't let a name add a key.
-      dlcCommon.parse(product.appinfo).common?.name.replace(/[\r\n\0]+/gu, ' '),
-    ]),
+  const { listedDlcAppIds, dlcProducts, failedDlcAppIds } = dlc
+  const previous =
+    existing && listedDlcAppIds.length
+      ? await readSavedDlcSettings(existing)
+      : undefined
+  const { entries, storeUnavailable } = await buildDlcLabels(
+    dlc,
+    previous?.names,
+    fetcher,
   )
   const depots = new Set(
     [baseProduct, ...dlcProducts].flatMap(({ appinfo }) =>
       parseIdList(Object.keys(depotMap.parse(appinfo).depots)),
     ),
   )
-  if (existing && failedDlcAppIds.length) {
-    const previous = await readSavedDlcSettings(existing)
-    for (const id of failedDlcAppIds) names.set(id, previous.names.get(id))
-    // depots.txt has no DLC ownership information. Keep its known depot IDs
-    // until Steam can resolve all listed DLC and we can rebuild it completely.
+  // depots.txt has no DLC ownership information. Keep its known depot IDs
+  // until Steam can resolve all listed DLC and we can rebuild it completely.
+  if (previous && failedDlcAppIds.length)
     for (const id of previous.depots) depots.add(id)
-  }
   return {
-    entries: listedDlcAppIds.map((id) => `${id}=${names.get(id) ?? ''}`),
+    entries,
     depots: [...depots].sort((left, right) => left - right),
-    warnings: failedDlcAppIds.length
-      ? ['Some Steam DLC metadata was unavailable during generation.']
-      : [],
+    warnings:
+      failedDlcAppIds.length || storeUnavailable
+        ? ['Some Steam DLC metadata was unavailable during generation.']
+        : [],
   }
+}
+
+async function buildDlcLabels(
+  { listedDlcAppIds, dlcProducts, failedDlcAppIds }: ListedDlcInfo,
+  previous: ReadonlyMap<number, string> | undefined,
+  fetcher: Fetcher,
+) {
+  const names = new Map(
+    dlcProducts.map((product) => [
+      product.appId,
+      dlcCommon.parse(product.appinfo).common?.name,
+    ]),
+  )
+  const unresolved = listedDlcAppIds.filter((id) => !names.get(id))
+  const store = new StoreBrowseClient(fetcher)
+  const storeNames = unresolved.length
+    ? await store
+        .getAppNames(unresolved, AbortSignal.timeout(steamMetadataTimeoutMs))
+        .catch(() => undefined)
+    : new Map<number, string>()
+  const failedNames = new Set(storeNames ? failedDlcAppIds : unresolved)
+  return {
+    entries: listedDlcAppIds.map((id) => {
+      const saved = failedNames.has(id) ? previous?.get(id) : undefined
+      const name =
+        names.get(id) ||
+        storeNames?.get(id) ||
+        saved ||
+        `Unknown Steam app ${id}`
+      return `${id}=${dlcLabel(name)}`
+    }),
+    storeUnavailable: !storeNames,
+  }
+}
+
+function dlcLabel(name: string) {
+  // Keep the value on one line and match the GSE preset's quote handling.
+  const line = name.replace(/[\r\n\0]+/gu, ' ').trim()
+  return line.includes('"') ? `'${line.replaceAll('"', '')}'` : line
 }
 
 async function readSavedDlcSettings(existing: string) {

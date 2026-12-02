@@ -50,11 +50,16 @@ export async function loadInventorySettings(
     )
     if (!items.success) throw new Error('Invalid inventory definition archive')
     const definitions = inventoryDefinitions(appId, items.data)
-    if (definitions.size)
-      return {
-        json: `${JSON.stringify(Object.fromEntries(definitions), null, 2)}\n`,
-        warnings,
-      }
+    const defaults = Object.fromEntries(
+      [...definitions.keys()].map((id) => [id, { quantity: 1 }]),
+    )
+    return {
+      json: definitions.size
+        ? `${JSON.stringify(Object.fromEntries(definitions), null, 2)}\n`
+        : undefined,
+      defaultItemsJson: `${JSON.stringify(defaults, null, 2)}\n`,
+      warnings,
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     warnings.push(`Steam inventory definitions unavailable: ${message}`)

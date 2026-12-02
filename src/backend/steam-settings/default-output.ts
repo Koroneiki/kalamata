@@ -7,10 +7,6 @@ const sampleEntries = new Map([
   ['[app::paths]', /^\d+$/u],
   ['[app::cloud_save::win]', /^dir\d+$/u],
   ['[app::cloud_save::linux]', /^dir\d+$/u],
-  ['[main::general]', /^crash_printer_location$/u],
-  ['[main::misc]', /^steam_game_stats_reports_dir$/u],
-  ['[user::general]', /^account_steamid$/u],
-  ['[user::saves]', /^local_save_path$/u],
 ])
 
 export interface SteamSettingsDefaults {
@@ -59,9 +55,38 @@ export function configFiles(
   appSections: string[][],
   language: string,
 ) {
+  // Apply the GSE preset on top of the installed GBE release's newer defaults.
   const edits = new Map([
-    ['configs.app.ini', appSections],
-    ['configs.user.ini', [['[user::general]', `language=${language}`]]],
+    ['configs.app.ini', [['[app::general]', 'purchase_date='], ...appSections]],
+    [
+      'configs.main.ini',
+      [
+        [
+          '[main::general]',
+          'enable_account_avatar=1',
+          'crash_printer_location=./EMU_CRASHES.txt',
+        ],
+        ['[main::connectivity]', 'disable_lan_only=1'],
+        [
+          '[main::misc]',
+          'disable_steamoverlaygameid_env_var=1',
+          'steam_game_stats_reports_dir=',
+          'free_weekend=1',
+        ],
+      ],
+    ],
+    [
+      'configs.user.ini',
+      [
+        [
+          '[user::general]',
+          'account_name=gse_user',
+          'account_steamid=76561197960287930',
+          `language=${language}`,
+        ],
+        ['[user::saves]', 'local_save_path='],
+      ],
+    ],
   ])
   return Array.from(
     defaults.ini,

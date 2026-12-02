@@ -24,6 +24,9 @@ const defaults: SteamSettingsDefaults = {
     [
       'configs.app.ini',
       `# GBE example
+[app::general]
+branch_name=public
+
 [app::dlcs]
 unlock_all=0
 1234=Example DLC
@@ -45,7 +48,18 @@ dir1=Example/path
     ],
     [
       'configs.main.ini',
-      '[main::general]\ncrash_printer_location=sample.txt\n',
+      `[main::general]
+enable_account_avatar=0
+crash_printer_location=sample.txt
+
+[main::connectivity]
+disable_lan_only=0
+
+[main::misc]
+disable_steamoverlaygameid_env_var=0
+steam_game_stats_reports_dir=sample/path
+free_weekend=0
+`,
     ],
     [
       'configs.overlay.ini',
@@ -90,7 +104,7 @@ test('generates published metadata and retains known DLC and inventory data on p
             public: { buildid: '23', timeupdated: '12345' },
           },
         },
-        extended: { listofdlc: '200,201,200' },
+        extended: { listofdlc: '200,201,203,200' },
         config: {
           steamcontrollerconfigfileids: 'invalid-file-id',
           steamcontrollerconfigdetails: {
@@ -119,13 +133,15 @@ test('generates published metadata and retains known DLC and inventory data on p
         },
       },
     ],
-    [200, { common: { name: 'First add-on' }, depots: { 202: {} } }],
+    [200, { common: { name: 'First "add-on"' }, depots: { 202: {} } }],
     [300, { common: { name: 'Second add-on' } }],
     [400, { common: { name: 'Sparse tool' } }],
   ])
   let catalogAvailable = true
   let catalogAppId = 100
+  let catalogEmpty = false
   let dlcUnavailable = false
+  let storeUnavailable = false
   const session = {
     getClient: async () =>
       ({
@@ -155,10 +171,21 @@ test('generates published metadata and retains known DLC and inventory data on p
       }) as never,
   }
   const fetcher: Fetcher = async (input, init) => {
-    if (new URL(String(input)).pathname.includes('GetItemDefArchive'))
+    const url = new URL(String(input))
+    if (url.pathname.includes('GetItemDefArchive'))
       return new Response(
-        `${JSON.stringify([{ appid: catalogAppId, itemdefid: '12', tradable: false, value: 3 }])}\0`,
+        `${JSON.stringify(catalogEmpty ? [] : [{ appid: catalogAppId, itemdefid: '12', tradable: false, value: 3 }])}\0`,
       )
+    if (url.pathname.includes('IStoreBrowseService'))
+      return storeUnavailable
+        ? new Response(null, { status: 503 })
+        : Response.json({
+            response: {
+              store_items: [
+                { appid: 203, success: 1, name: 'Store-only add-on' },
+              ],
+            },
+          })
     return emptyAchievements(input, init)
   }
   const products = new ProductInfoService(session)
@@ -179,8 +206,11 @@ test('generates published metadata and retains known DLC and inventory data on p
       )
     const app = await read('configs.app.ini')
     expect(app).toContain('# GBE example')
+    expect(app).toContain('\npurchase_date=\n')
     expect(app).toContain('\nunlock_all=0\n')
-    expect(app).toContain('\n200=First add-on\n201=\n300=Second add-on\n')
+    expect(app).toContain(
+      "\n200='First add-on'\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Second add-on\n",
+    )
     expect(savedIniSection(app, 'app::cloud_save::win')).toContain(
       'dir1={::WinAppDataRoaming::}/Sample/{::64BitSteamID::}',
     )
@@ -191,10 +221,21 @@ test('generates published metadata and retains known DLC and inventory data on p
     expect(app).not.toMatch(/^(?:1234=|dir2=)/mu)
     expect(await read('steam_appid.txt')).toBe('100\n')
     expect(await read('supported_languages.txt')).toBe('german\n')
-    expect(await read('configs.user.ini')).toContain('\nlanguage=german\n')
-    expect(await read('configs.user.ini')).not.toMatch(
-      /^(?:account_steamid|local_save_path)=/mu,
-    )
+    const user = await read('configs.user.ini')
+    expect(user).toContain('\nlanguage=german\n')
+    expect(user).toContain('\naccount_name=gse_user\n')
+    expect(user).toContain('\naccount_steamid=76561197960287930\n')
+    expect(user).toContain('\nlocal_save_path=\n')
+    const main = await read('configs.main.ini')
+    for (const setting of [
+      'enable_account_avatar=1',
+      'crash_printer_location=./EMU_CRASHES.txt',
+      'disable_lan_only=1',
+      'disable_steamoverlaygameid_env_var=1',
+      'steam_game_stats_reports_dir=',
+      'free_weekend=1',
+    ])
+      expect(main).toContain(`\n${setting}\n`)
     expect(await read('depots.txt')).toBe('101\n102\n202\n')
     expect(JSON.parse(await read('branches.json'))).toEqual([
       { name: 'public', build_id: 23, time_updated: 12345 },
@@ -218,8 +259,13 @@ test('generates published metadata and retains known DLC and inventory data on p
     expect(JSON.parse(items)).toEqual({
       '12': { appid: '100', itemdefid: '12', tradable: 'false', value: '3' },
     })
-    expect(await readdir(steamSettingsDirectory)).not.toContain(
-      'default_items.json',
+    expect(JSON.parse(await read('default_items.json'))).toEqual({
+      '12': { quantity: 1 },
+    })
+    const customizedInventory = '{"12":{"quantity":3}}\n'
+    await writeFile(
+      join(steamSettingsDirectory, 'default_items.json'),
+      customizedInventory,
     )
     catalogAppId = 400
     const refresh = await generateSteamSettings(
@@ -232,6 +278,7 @@ test('generates published metadata and retains known DLC and inventory data on p
     )
     expect(refresh.warnings.join('\n')).toContain('does not match AppID 100')
     expect(await read('items.json')).toBe(items)
+    expect(await read('default_items.json')).toBe(customizedInventory)
     expect(await readFile(avatar, 'utf8')).toBe('custom avatar')
     expect(await readFile(sound)).toEqual(originalSound)
 
@@ -248,20 +295,24 @@ test('generates published metadata and retains known DLC and inventory data on p
     expect(await read('configs.app.ini')).toBe(app)
 
     dlcUnavailable = true
+    storeUnavailable = true
+    catalogAppId = 100
     apps.set(300, { common: { name: 'Updated add-on' }, depots: { 301: {} } })
     products.clear(200)
     products.clear(300)
     await generateSteamSettings(100, root, defaults, products, session, fetcher)
     expect(await read('configs.app.ini')).toContain(
-      '200=First add-on\n201=\n300=Updated add-on',
+      "200='First add-on'\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Updated add-on",
     )
+    expect(await read('default_items.json')).toBe(customizedInventory)
     expect(await read('depots.txt')).toBe('101\n102\n202\n301\n')
 
     dlcUnavailable = false
+    storeUnavailable = false
     apps.delete(200)
     await generateSteamSettings(100, root, defaults, products, session, fetcher)
     expect(await read('configs.app.ini')).toContain(
-      '200=\n201=\n300=Updated add-on',
+      '200=Unknown Steam app 200\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Updated add-on',
     )
     expect(await read('depots.txt')).toBe('101\n102\n301\n')
 
@@ -324,6 +375,23 @@ test('generates published metadata and retains known DLC and inventory data on p
       '.steam_settings.lock',
       'steam_settings',
     ])
+
+    catalogAvailable = true
+    catalogEmpty = true
+    await generateSteamSettings(
+      400,
+      sparseRoot,
+      defaults,
+      products,
+      session,
+      fetcher,
+    )
+    expect(await readdir(sparseSettings)).not.toContain('items.json')
+    expect(
+      JSON.parse(
+        await readFile(join(sparseSettings, 'default_items.json'), 'utf8'),
+      ),
+    ).toEqual({})
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -90,7 +90,7 @@ async function generateStagedSettings(
     loadInventorySettings(appId, session, fetcher),
   ])
   const languages = supportedLanguages(metadata)
-  const dlcSettings = await buildDlcSettings(product, dlc, existing)
+  const dlcSettings = await buildDlcSettings(product, dlc, existing, fetcher)
   const appBranches = branches(metadata)
   const cloud = cloudDirectories(metadata.ufs)
   const language = languages.includes('english')
@@ -128,6 +128,7 @@ async function generateStagedSettings(
     files,
     required,
     actionSets: controller.mapping?.actionSets,
+    defaultItemsJson: inventory.defaultItemsJson,
     achievements: achievements.files,
     schemaAchievements: stats.achievements,
   })
@@ -158,6 +159,7 @@ async function stageSettings(
     files: ReadonlyMap<string, string>
     required: ReadonlyMap<string, string>
     actionSets: ReadonlyMap<string, string> | undefined
+    defaultItemsJson: string | undefined
     achievements: AchievementFiles | null | undefined
     schemaAchievements: SchemaAchievements | undefined
   },
@@ -181,6 +183,13 @@ async function stageSettings(
   }
   if (settings.actionSets)
     await writeControllerSettings(next, settings.actionSets)
+  // A saved starting inventory may be user-edited; seed it only when absent.
+  const defaultItemsPath = join(next, 'default_items.json')
+  if (
+    settings.defaultItemsJson &&
+    !(await lstat(defaultItemsPath, { throwIfNoEntry: false }))
+  )
+    await writeFile(defaultItemsPath, settings.defaultItemsJson, { flag: 'wx' })
   await copyDefaultAssets(next, settings.defaults)
   for (const [path, expected] of settings.required) {
     if ((await readFile(join(next, path), 'utf8')) !== expected)
