@@ -18,7 +18,7 @@ import { loadTopOwners, parseTopOwnerIds } from './top-owners.ts'
 // steam-user 5.3 doesn't register these protobufs. Use its existing job routing.
 const clientGetUserStats = 818
 const clientGetUserStatsResponse = 819
-const ownerRequestTimeoutMs = 5_000 // GSE's per-owner wait for this message.
+const ownerRequestTimeoutMs = 5_000
 const steamStatsTimeoutMs = 30_000 // Same network budget as public metadata.
 const rejectedLogonError = z.object({
   eresult: z.literal([
@@ -72,7 +72,7 @@ async function requestStatsSchema(
     const ownSchema = await requestOwnerSchema(client, appId, steamId, signal)
     if (ownSchema) return ownSchema
 
-    // Like GSE, fall back to public owner candidates when the account hasn't played the game.
+    // Fall back to public owner candidates when the account hasn't played the game.
     return await requestPublicOwnerSchema(client, appId, steamId, signal)
   } finally {
     client.logOff()

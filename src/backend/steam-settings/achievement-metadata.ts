@@ -7,7 +7,6 @@ import { fetchSteamFile, SteamFileHttpError } from './steam-fetch.ts'
 
 export const achievementImagesPath = 'img'
 
-// Match the GSE tools' Steam asset pool.
 const iconDownloadConcurrency = 20
 
 const iconName = z

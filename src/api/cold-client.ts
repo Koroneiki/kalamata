@@ -1,7 +1,6 @@
 import { request } from '@/api/transport'
 import type {
   ColdClientDependencyId,
-  ColdClientSetupMode,
   ColdClientSetupRequest,
 } from '@/types/cold-client'
 
@@ -25,15 +24,8 @@ export function removeColdClientDependency(
   return request('removeColdClientDependency', { dependencyId })
 }
 
-export function openColdClientLoginDirectory() {
-  return request('openColdClientLoginDirectory', {})
-}
-
-export function inspectColdClientSetup(
-  appId: number,
-  mode: ColdClientSetupMode,
-) {
-  return request('inspectColdClientSetup', { appId, mode })
+export function inspectColdClientSetup(appId: number) {
+  return request('inspectColdClientSetup', { appId })
 }
 
 export function getColdClientStatus(appId: number) {
@@ -42,12 +34,6 @@ export function getColdClientStatus(appId: number) {
 
 export function configureColdClient(setup: ColdClientSetupRequest) {
   return request('configureColdClient', setup)
-}
-
-export function regenerateColdClientConfiguration(
-  setup: ColdClientSetupRequest,
-) {
-  return request('regenerateColdClientConfiguration', setup)
 }
 
 export function updateColdClientCore(appId: number) {

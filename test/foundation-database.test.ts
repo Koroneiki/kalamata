@@ -197,6 +197,41 @@ describe('foundation database', () => {
     expect(db.sqlite.query('PRAGMA foreign_key_check').all()).toEqual([])
   })
 
+  test('preserves installed ColdClient records when upgrading from migration 0016', async () => {
+    let db = await openDatabaseAtMigration(16)
+    db.addLibraryEntry(10)
+    db.reserveInstallPath(10, join(root!, 'game'))
+    db.sqlite.run(
+      `INSERT INTO cold_client_installations
+        (app_id, loader_architecture, executable_relative_path, steam_api_relative_path,
+         launch_arguments, launch_argument_source, gbe_asset_id, gse_asset_id,
+         generated_depot_fingerprint, managed_core_files, configured_at)
+       VALUES (10, 'x64', 'Game.exe', 'steam_api64.dll', '-windowed', '0', 100, 200,
+               ?, '["steamclient_loader_x64.exe"]', 1000)`,
+      ['a'.repeat(64)],
+    )
+    db.close()
+    database = undefined
+    db = await KalamataDatabase.open(
+      root!,
+      join(import.meta.dir, '..', 'src', 'db', 'migrations'),
+    )
+    database = db
+
+    expect(db.getColdClientInstallation(10)).toEqual({
+      appId: 10,
+      loaderArchitecture: 'x64',
+      executableRelativePath: 'Game.exe',
+      steamApiRelativePath: 'steam_api64.dll',
+      launchArguments: '-windowed',
+      launchArgumentSource: '0',
+      gbeAssetId: 100,
+      managedCoreFiles: ['steamclient_loader_x64.exe'],
+      configuredAt: 1000,
+    })
+    expect(db.sqlite.query('PRAGMA foreign_key_check').all()).toEqual([])
+  })
+
   test('drops only permanent selections when upgrading migration 0010', async () => {
     let db = await openDatabaseAtMigration(10)
     db.addLibraryEntry(10, 1000)

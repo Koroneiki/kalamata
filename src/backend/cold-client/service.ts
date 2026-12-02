@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { cp, lstat, mkdir, readFile, realpath, rm } from 'node:fs/promises'
-import { join } from 'node:path'
+import { cp, lstat, mkdir, realpath, rm, rmdir } from 'node:fs/promises'
+import { join, relative, sep } from 'node:path'
 import type {
-  ColdClientConfigurationResult,
   ColdClientInstallation,
+  ColdClientOperationKind,
   ColdClientSetupDraft,
-  ColdClientSetupMode,
   ColdClientSetupRequest,
   ColdClientSetupWarning,
   ColdClientStatus,
@@ -13,10 +12,9 @@ import type {
 import { coldClientSetupRequestSchema } from '../../types/cold-client.ts'
 import { acquireOutputLock } from '../depot/install/output-lock.ts'
 import { filesystemErrorCode } from '../depot/install/transaction/types.ts'
+import { recoverSteamSettingsPublication } from '../steam-settings/publication.ts'
 import type { ArtifactDescriptor } from './dependency-schema.ts'
-import { coldClientDepotFingerprint } from './depot-fingerprint.ts'
 import { asError } from './error.ts'
-import type { GeneratedGseConfiguration } from './generator.ts'
 import {
   readColdClientLoaderIniValues,
   updateColdClientLoaderIni,
@@ -34,36 +32,23 @@ import { hasColdClientRecoveryJournal } from './replacement.ts'
 interface ServiceDatabase {
   readonly dataRoot: string
   getLibraryEntry(appId: number): { installPath: string | null } | null
-  getInstalls(appId: number): Array<{
-    depotId: number
-    installedManifestId: string
-  }>
+  getInstalls(appId: number): unknown[]
   getColdClientInstallation(appId: number): ColdClientInstallation | null
   deleteColdClientInstallation(appId: number): void
   clearUnusedInstallPath(appId: number): void
 }
 
 interface ServiceDependencies {
-  activeArtifact(dependencyId: 'gbe' | 'gse'): ArtifactDescriptor | null
-  artifact(
-    dependencyId: 'gbe' | 'gse',
-    assetId: number,
-  ): ArtifactDescriptor | null
+  activeArtifact(dependencyId: 'gbe'): ArtifactDescriptor | null
+  artifact(dependencyId: 'gbe', assetId: number): ArtifactDescriptor | null
   validateArtifactSnapshot(
-    dependencyId: 'gbe' | 'gse',
+    dependencyId: 'gbe',
     assetId: number,
   ): Promise<{ descriptor: ArtifactDescriptor; directory: string }>
 }
 
 interface InspectorProvider {
   inspect(appId: number): Promise<ColdClientSetupDraft>
-}
-
-interface GeneratorProvider {
-  generate(
-    appId: number,
-    signal: AbortSignal,
-  ): Promise<GeneratedGseConfiguration>
 }
 
 interface InterfaceGeneratorProvider {
@@ -87,7 +72,7 @@ const gbeSharedCoreFiles = [
 
 interface OperationProvider {
   run<Result>(
-    kind: 'setup' | 'regenerate' | 'update-core' | 'remove',
+    kind: ColdClientOperationKind,
     appId: number,
     operation: (context: ColdClientOperationContext) => Promise<Result>,
   ): Promise<Result>
@@ -98,13 +83,6 @@ interface ReplacementProvider {
     installRoot: string
     stagingDirectory: string
     previousInstallation: ColdClientInstallation | null
-    targetInstallation: ColdClientInstallation
-    validateLive(directory: string): Promise<void>
-  }): Promise<void>
-  replaceConfiguration(options: {
-    installRoot: string
-    stagingDirectory: string
-    previousInstallation: ColdClientInstallation
     targetInstallation: ColdClientInstallation
     validateLive(directory: string): Promise<void>
   }): Promise<void>
@@ -134,14 +112,6 @@ interface ColdClientServiceOptions {
   reportCleanupError?: (error: Error) => void
 }
 
-const requiredSettingsFiles = [
-  'configs.app.ini',
-  'configs.main.ini',
-  'configs.overlay.ini',
-  'configs.user.ini',
-  'steam_appid.txt',
-]
-
 export class ColdClientService {
   readonly #platform: NodeJS.Platform
   readonly #now: () => number
@@ -154,7 +124,6 @@ export class ColdClientService {
     private readonly database: ServiceDatabase,
     private readonly dependencies: ServiceDependencies,
     private readonly inspector: InspectorProvider,
-    private readonly generator: GeneratorProvider,
     private readonly interfaceGenerator: InterfaceGeneratorProvider,
     private readonly operations: OperationProvider,
     private readonly replacement: ReplacementProvider,
@@ -168,209 +137,23 @@ export class ColdClientService {
     this.#reportCleanupError = options.reportCleanupError ?? (() => {})
   }
 
-  async inspectSetup(
-    appId: number,
-    mode: ColdClientSetupMode,
-  ): Promise<ColdClientSetupDraft> {
+  async inspectSetup(appId: number): Promise<ColdClientSetupDraft> {
     const draft = await this.inspector.inspect(appId)
-    if (mode === 'setup') return draft
     const previous = this.database.getColdClientInstallation(appId)
-    if (!previous) throw new Error('ColdClient is not configured')
-    // A removed historical cache can be replaced by a newly installed active GBE.
-    const gbe =
-      this.dependencies.artifact('gbe', previous.gbeAssetId) ??
-      this.dependencies.activeArtifact('gbe')
-    if (!gbe) throw new Error('ColdClient dependency record is missing')
-    return applySavedConfiguration(draft, previous, gbe)
+    return previous ? applySavedConfiguration(draft, previous) : draft
   }
 
-  configure(
-    requestInput: ColdClientSetupRequest,
-  ): Promise<ColdClientConfigurationResult> {
+  configure(requestInput: ColdClientSetupRequest): Promise<ColdClientStatus> {
     this.assertSupported()
     const request = coldClientSetupRequestSchema.parse(requestInput)
     return this.operations.run('setup', request.appId, async (context) => {
-      const initialDraft = await this.inspector.inspect(request.appId)
-      validateReviewedRequest(request, initialDraft)
       const initialLibrary = requireInstalledLibrary(
         this.database,
         request.appId,
       )
       const initialRoot = await realpath(initialLibrary.installPath)
-      const initialDepots = depotSnapshot(this.database, request.appId)
-      const generated = await this.generator.generate(
-        request.appId,
-        context.signal,
-      )
-      if (generated.gseAssetId !== request.gseAssetId) {
-        throw new Error('GSE Tools changed after setup review')
-      }
-      context.setPhase('building')
-      await this.buildAndReplace(
-        request,
-        initialDraft,
-        initialRoot,
-        initialDepots,
-        generated,
-        context,
-      )
-      return {
-        status: await this.getStatus(request.appId),
-        warnings: generated.warnings,
-      }
-    })
-  }
-
-  regenerate(
-    requestInput: ColdClientSetupRequest,
-  ): Promise<ColdClientConfigurationResult> {
-    this.assertSupported()
-    const request = coldClientSetupRequestSchema.parse(requestInput)
-    return this.operations.run('regenerate', request.appId, async (context) => {
-      const initialDraft = await this.inspectSetup(request.appId, 'regenerate')
-      validateReviewedRequest(request, initialDraft)
-      const previous = this.database.getColdClientInstallation(request.appId)
-      if (!previous) throw new Error('ColdClient is not configured')
-      const library = requireInstalledLibrary(this.database, request.appId)
-      const installRoot = await realpath(library.installPath)
-      const initialDepots = depotSnapshot(this.database, request.appId)
-      const generated = await this.generator.generate(
-        request.appId,
-        context.signal,
-      )
-      if (generated.gseAssetId !== request.gseAssetId) {
-        throw new Error('GSE Tools changed after regeneration review')
-      }
-      context.setPhase('building')
-      const release = await this.#acquireLock(installRoot)
-      let stagingDirectory: string | undefined
-      try {
-        const currentLibrary = requireInstalledLibrary(
-          this.database,
-          request.appId,
-        )
-        if ((await realpath(currentLibrary.installPath)) !== installRoot) {
-          throw new Error('The game install path changed during regeneration')
-        }
-        const current = this.database.getColdClientInstallation(request.appId)
-        if (!sameInstallation(current, previous)) {
-          throw new Error('ColdClient changed during regeneration')
-        }
-        const lockedDraft = await this.inspectSetup(request.appId, 'regenerate')
-        validateReviewedRequest(request, lockedDraft)
-        const currentDepots = depotSnapshot(this.database, request.appId)
-        if (JSON.stringify(currentDepots) !== JSON.stringify(initialDepots)) {
-          throw new Error('Installed depots changed during regeneration')
-        }
-        const gbe = await this.dependencies.validateArtifactSnapshot(
-          'gbe',
-          request.gbeAssetId,
-        )
-        await this.dependencies.validateArtifactSnapshot(
-          'gse',
-          request.gseAssetId,
-        )
-        const liveDirectory = join(installRoot, '_ColdClient')
-        await assertSafeDirectory(liveDirectory, 'ColdClient directory')
-        stagingDirectory = join(
-          installRoot,
-          `.Kalamata-coldclient-regeneration-staging-${randomUUID()}`,
-        )
-        // A full-directory transaction keeps settings, loader changes, and custom files atomic.
-        await cp(liveDirectory, stagingDirectory, {
-          recursive: true,
-          errorOnExist: true,
-          force: false,
-        })
-        const settings = join(stagingDirectory, 'steam_settings')
-        await rm(settings, { recursive: true, force: true })
-        await cp(generated.steamSettingsDirectory, settings, {
-          recursive: true,
-          errorOnExist: true,
-          force: false,
-        })
-        if (request.steamApiRelativePath) {
-          await assertSafeRelativeFile(
-            installRoot,
-            request.steamApiRelativePath,
-          )
-        }
-        await this.writeGeneratedConfiguration(
-          gbe.directory,
-          installRoot,
-          stagingDirectory,
-          request,
-          context.signal,
-        )
-        const managedCoreFiles = switchedLoaderInventory(
-          previous.managedCoreFiles,
-          request.loaderArchitecture,
-        )
-        if (request.loaderArchitecture !== previous.loaderArchitecture) {
-          await rm(
-            join(
-              stagingDirectory,
-              `steamclient_loader_${previous.loaderArchitecture}.exe`,
-            ),
-          )
-          await cp(
-            join(
-              gbe.directory,
-              'release',
-              'steamclient_experimental',
-              `steamclient_loader_${request.loaderArchitecture}.exe`,
-            ),
-            join(
-              stagingDirectory,
-              `steamclient_loader_${request.loaderArchitecture}.exe`,
-            ),
-            { errorOnExist: true, force: false },
-          )
-        }
-        await validateRegeneratedInstallation(
-          stagingDirectory,
-          request,
-          managedCoreFiles,
-        )
-        const target = createColdClientInstallation(
-          request,
-          currentDepots,
-          managedCoreFiles,
-          this.#now(),
-        )
-        context.beginReplacement()
-        await this.replacement.replaceConfiguration({
-          installRoot,
-          stagingDirectory,
-          previousInstallation: previous,
-          targetInstallation: target,
-          validateLive: async (live) => {
-            context.setPhase('validating')
-            await validateRegeneratedInstallation(
-              live,
-              request,
-              managedCoreFiles,
-            )
-          },
-        })
-        stagingDirectory = undefined
-      } finally {
-        try {
-          await cleanupGeneratedOperation(
-            installRoot,
-            generated,
-            stagingDirectory,
-          )
-        } catch (error) {
-          this.#reportCleanupError(asError(error))
-        } finally {
-          await release()
-        }
-      }
-      return {
-        status: await this.getStatus(request.appId),
-        warnings: generated.warnings,
-      }
+      await this.buildAndReplace(request, initialRoot, context)
+      return this.getStatus(request.appId)
     })
   }
 
@@ -409,18 +192,13 @@ export class ColdClientService {
           throw new Error('ColdClient installation changed during removal')
         }
         const live = join(installRoot, '_ColdClient')
-        let liveExists = true
-        try {
-          const metadata = await lstat(live)
-          if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
-            throw new Error('ColdClient directory is unsafe')
-          }
-        } catch (error) {
-          if (filesystemErrorCode(error) !== 'ENOENT') throw error
-          liveExists = false
+        const liveExists = await lstatOrNull(live)
+        if (liveExists) {
+          await assertSafeDirectory(live, 'ColdClient directory')
+          await recoverSteamSettingsPublication(live)
         }
         context.beginReplacement()
-        if (liveExists) await rm(live, { recursive: true })
+        if (liveExists) await removeManagedInstallation(live, previous)
         this.database.deleteColdClientInstallation(appId)
         this.database.clearUnusedInstallPath(appId)
         return { status: 'not-configured' }
@@ -542,37 +320,22 @@ export class ColdClientService {
           message: 'An interrupted ColdClient replacement requires repair.',
         }
       }
-      await validateInstalledCore(library.installPath, installation)
+      await validateInstalledCore(
+        join(library.installPath, '_ColdClient'),
+        installation,
+      )
       // A removed managed artifact must not mark an untouched game copy invalid.
       const installedGbe = this.dependencies.artifact(
         'gbe',
         installation.gbeAssetId,
       )
-      const installedGse = this.dependencies.artifact(
-        'gse',
-        installation.gseAssetId,
-      )
       const activeGbe = this.dependencies.activeArtifact('gbe')
-      const activeGse = this.dependencies.activeArtifact('gse')
-      const recommendationReasons: Array<'depots-changed' | 'gse-updated'> = []
-      if (
-        coldClientDepotFingerprint(this.database.getInstalls(appId)) !==
-        installation.generatedDepotFingerprint
-      ) {
-        recommendationReasons.push('depots-changed')
-      }
-      if (activeGse && activeGse.assetId !== installation.gseAssetId) {
-        recommendationReasons.push('gse-updated')
-      }
       return {
         status: 'configured',
         coreUpdateAvailable:
           activeGbe !== null && activeGbe.assetId !== installation.gbeAssetId,
-        recommendationReasons,
         installedGbeTag: installedGbe?.tag ?? null,
         availableGbeTag: activeGbe?.tag ?? null,
-        installedGseTag: installedGse?.tag ?? null,
-        availableGseTag: activeGse?.tag ?? null,
         lastConfiguredAt: installation.configuredAt,
       }
     } catch {
@@ -589,7 +352,10 @@ export class ColdClientService {
       if (!installation) {
         throw new Error('Committed ColdClient installation record is missing')
       }
-      await validateInstalledCore(installRoot, installation)
+      await validateInstalledCore(
+        join(installRoot, '_ColdClient'),
+        installation,
+      )
     })
   }
 
@@ -605,10 +371,7 @@ export class ColdClientService {
 
   private async buildAndReplace(
     request: ColdClientSetupRequest,
-    initialDraft: ColdClientSetupDraft,
     initialRoot: string,
-    initialDepots: ReturnType<typeof depotSnapshot>,
-    generated: GeneratedGseConfiguration,
     context: ColdClientOperationContext,
   ): Promise<void> {
     const release = await this.#acquireLock(initialRoot)
@@ -622,28 +385,17 @@ export class ColdClientService {
       if (installRoot !== initialRoot) {
         throw new Error('The game install path changed during setup')
       }
-      const currentDepots = depotSnapshot(this.database, request.appId)
-      if (JSON.stringify(currentDepots) !== JSON.stringify(initialDepots)) {
-        throw new Error('Installed depots changed during setup')
-      }
-      const lockedDraft = await this.inspector.inspect(request.appId)
+      const lockedDraft = await this.inspectSetup(request.appId)
       validateReviewedRequest(request, lockedDraft)
-      if (
-        lockedDraft.gbe.assetId !== initialDraft.gbe.assetId ||
-        lockedDraft.gse.assetId !== initialDraft.gse.assetId
-      ) {
-        throw new Error('ColdClient dependencies changed during setup')
-      }
       const gbe = await this.dependencies.validateArtifactSnapshot(
         'gbe',
         request.gbeAssetId,
       )
-      await this.dependencies.validateArtifactSnapshot(
-        'gse',
-        request.gseAssetId,
-      )
       context.signal.throwIfAborted()
 
+      const previousInstallation = this.database.getColdClientInstallation(
+        request.appId,
+      )
       stagingDirectory = join(
         installRoot,
         `.Kalamata-coldclient-staging-${randomUUID()}`,
@@ -655,32 +407,32 @@ export class ColdClientService {
         request.loaderArchitecture,
         true,
       )
-      const settings = join(stagingDirectory, 'steam_settings')
-      await cp(generated.steamSettingsDirectory, settings, {
-        recursive: true,
-        errorOnExist: true,
-        force: false,
-      })
-      await this.writeGeneratedConfiguration(
+      const managedCoreFiles = await collectManagedCoreFiles(stagingDirectory)
+      assertRequiredManagedCoreFiles(
+        managedCoreFiles,
+        request.loaderArchitecture,
+      )
+      await preserveUnmanagedFiles(
+        join(installRoot, '_ColdClient'),
+        stagingDirectory,
+        previousInstallation,
+        managedCoreFiles,
+        request,
+      )
+      await this.writeLoaderConfiguration(
         gbe.directory,
         installRoot,
         stagingDirectory,
         request,
         context.signal,
       )
-      const managedCoreFiles = await validatePreparedInstallation(
-        stagingDirectory,
-        request,
-      )
-      const previousInstallation = this.database.getColdClientInstallation(
-        request.appId,
-      )
       const targetInstallation = createColdClientInstallation(
         request,
-        currentDepots,
         managedCoreFiles,
         this.#now(),
       )
+      await validateInstalledCore(stagingDirectory, targetInstallation)
+      await validateReviewedLoader(stagingDirectory, request)
       context.beginReplacement()
       await this.replacement.replaceSetup({
         installRoot,
@@ -689,22 +441,16 @@ export class ColdClientService {
         targetInstallation,
         validateLive: async (live) => {
           context.setPhase('validating')
-          const liveFiles = await validatePreparedInstallation(live, request)
-          if (JSON.stringify(liveFiles) !== JSON.stringify(managedCoreFiles)) {
-            throw new Error(
-              'Live ColdClient inventory changed during replacement',
-            )
-          }
+          await validateInstalledCore(live, targetInstallation)
+          await validateReviewedLoader(live, request)
         },
       })
       stagingDirectory = undefined
     } finally {
       try {
-        await cleanupGeneratedOperation(
-          initialRoot,
-          generated,
-          stagingDirectory,
-        )
+        if (stagingDirectory) {
+          await rm(stagingDirectory, { recursive: true, force: true })
+        }
       } catch (error) {
         this.#reportCleanupError(asError(error))
       } finally {
@@ -713,7 +459,7 @@ export class ColdClientService {
     }
   }
 
-  private async writeGeneratedConfiguration(
+  private async writeLoaderConfiguration(
     gbeDirectory: string,
     installRoot: string,
     stagingDirectory: string,
@@ -721,6 +467,10 @@ export class ColdClientService {
     signal: AbortSignal,
   ): Promise<void> {
     if (request.steamApiRelativePath) {
+      await assertSafeRelativeFile(installRoot, request.steamApiRelativePath)
+      const settings = join(stagingDirectory, 'steam_settings')
+      if (await lstatOrNull(settings))
+        await assertSafeDirectory(settings, 'Steam settings directory')
       await this.interfaceGenerator.generate(
         join(
           gbeDirectory,
@@ -730,8 +480,8 @@ export class ColdClientService {
           'generate_interfaces_x64.exe',
         ),
         join(installRoot, ...request.steamApiRelativePath.split('/')),
-        join(installRoot, CONFIG_TEMPORARY_DIRECTORY),
-        join(stagingDirectory, 'steam_settings', 'steam_interfaces.txt'),
+        stagingDirectory,
+        join(settings, 'steam_interfaces.txt'),
         signal,
       )
     }
@@ -746,11 +496,8 @@ export class ColdClientService {
   }
 }
 
-const CONFIG_TEMPORARY_DIRECTORY = '.Kalamata-coldclient-interfaces'
-
 function createColdClientInstallation(
   request: ColdClientSetupRequest,
-  depots: ReturnType<typeof depotSnapshot>,
   managedCoreFiles: string[],
   configuredAt: number,
 ): ColdClientInstallation {
@@ -762,26 +509,77 @@ function createColdClientInstallation(
     launchArguments: request.launchArguments,
     launchArgumentSource: request.launchArgumentSource,
     gbeAssetId: request.gbeAssetId,
-    gseAssetId: request.gseAssetId,
-    generatedDepotFingerprint: coldClientDepotFingerprint(depots),
     managedCoreFiles,
     configuredAt,
   }
 }
 
-async function cleanupGeneratedOperation(
-  installRoot: string,
-  generated: GeneratedGseConfiguration,
-  stagingDirectory: string | undefined,
+async function preserveUnmanagedFiles(
+  live: string,
+  staging: string,
+  previous: ColdClientInstallation | null,
+  managedCoreFiles: string[],
+  request: ColdClientSetupRequest,
 ): Promise<void> {
-  if (stagingDirectory) {
-    await rm(stagingDirectory, { recursive: true, force: true })
-  }
-  await rm(generated.appDirectory, { recursive: true, force: true })
-  await rm(join(installRoot, CONFIG_TEMPORARY_DIRECTORY), {
+  if (!(await lstatOrNull(live))) return
+  await assertSafeDirectory(live, 'ColdClient directory')
+  // A prior interrupted Steam-settings publication may have moved the folder aside.
+  await recoverSteamSettingsPublication(live)
+  const replaced = new Set(
+    [
+      ...managedCoreFiles,
+      ...(previous?.managedCoreFiles ?? []),
+      'steamclient_loader_x86.exe',
+      'steamclient_loader_x64.exe',
+      'ColdClientLoader.ini',
+      ...(previous?.steamApiRelativePath || request.steamApiRelativePath
+        ? ['steam_settings/steam_interfaces.txt']
+        : []),
+    ].map((path) => path.toLowerCase()),
+  )
+  const extraDlls = join(live, 'extra_dlls')
+  if (await lstatOrNull(extraDlls))
+    await assertSafeDirectory(extraDlls, 'ColdClient extra DLL directory')
+  await cp(live, staging, {
     recursive: true,
-    force: true,
+    verbatimSymlinks: true,
+    force: false,
+    filter: (path) =>
+      !replaced.has(relative(live, path).split(sep).join('/').toLowerCase()),
   })
+}
+
+async function removeManagedInstallation(
+  live: string,
+  installation: ColdClientInstallation,
+): Promise<void> {
+  const paths = ['ColdClientLoader.ini', ...installation.managedCoreFiles]
+  if (installation.steamApiRelativePath)
+    paths.push('steam_settings/steam_interfaces.txt')
+  await assertCoreUpdateOwnership(live, paths, [])
+  const directories = new Set<string>()
+  for (const path of paths) {
+    const segments = path.split('/')
+    await rm(join(live, ...segments), { force: true })
+    for (let depth = segments.length - 1; depth > 0; depth--) {
+      directories.add(join(live, ...segments.slice(0, depth)))
+    }
+  }
+  for (const directory of [...directories].sort(
+    (a, b) => b.length - a.length,
+  )) {
+    await removeEmptyDirectory(directory)
+  }
+  await removeEmptyDirectory(live)
+}
+
+async function removeEmptyDirectory(path: string): Promise<void> {
+  try {
+    await rmdir(path)
+  } catch (error) {
+    const code = filesystemErrorCode(error)
+    if (code !== 'ENOENT' && code !== 'ENOTEMPTY') throw error
+  }
 }
 
 function requireInstalledLibrary(database: ServiceDatabase, appId: number) {
@@ -800,24 +598,11 @@ function requireLibraryPath(database: ServiceDatabase, appId: number) {
   return { installPath: library.installPath }
 }
 
-function depotSnapshot(database: ServiceDatabase, appId: number) {
-  return database
-    .getInstalls(appId)
-    .map(({ depotId, installedManifestId }) => ({
-      depotId,
-      installedManifestId,
-    }))
-    .toSorted((left, right) => left.depotId - right.depotId)
-}
-
 function validateReviewedRequest(
   request: ColdClientSetupRequest,
   draft: ColdClientSetupDraft,
 ): void {
-  if (
-    request.gbeAssetId !== draft.gbe.assetId ||
-    request.gseAssetId !== draft.gse.assetId
-  ) {
+  if (request.gbeAssetId !== draft.gbe.assetId) {
     throw new Error('ColdClient dependencies changed after setup review')
   }
   if (!draft.executableCandidates.includes(request.executableRelativePath)) {
@@ -873,21 +658,6 @@ async function copyGbeCore(
   )
 }
 
-async function validatePreparedInstallation(
-  root: string,
-  request: ColdClientSetupRequest,
-): Promise<string[]> {
-  await validateGeneratedSettings(
-    join(root, 'steam_settings'),
-    request.appId,
-    request.steamApiRelativePath !== null,
-  )
-  await validateReviewedLoader(root, request)
-  const files = await collectManagedCoreFiles(root)
-  assertRequiredManagedCoreFiles(files, request.loaderArchitecture)
-  return files
-}
-
 async function validateReviewedLoader(
   root: string,
   request: ColdClientSetupRequest,
@@ -906,84 +676,17 @@ async function validateReviewedLoader(
   }
 }
 
-function switchedLoaderInventory(
-  files: string[],
-  architecture: 'x86' | 'x64',
-): string[] {
-  return [
-    ...files.filter(
-      (path) => !/^steamclient_loader_(?:x86|x64)\.exe$/iu.test(path),
-    ),
-    `steamclient_loader_${architecture}.exe`,
-  ].toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-}
-
-async function validateRegeneratedInstallation(
-  root: string,
-  request: ColdClientSetupRequest,
-  managedCoreFiles: string[],
-): Promise<void> {
-  await validateGeneratedSettings(
-    join(root, 'steam_settings'),
-    request.appId,
-    request.steamApiRelativePath !== null,
-  )
-  await validateReviewedLoader(root, request)
-  assertRequiredManagedCoreFiles(managedCoreFiles, request.loaderArchitecture)
-  for (const path of managedCoreFiles) {
-    await assertRegularFile(join(root, ...path.split('/')), path)
-  }
-  const unusedLoader =
-    request.loaderArchitecture === 'x86'
-      ? 'steamclient_loader_x64.exe'
-      : 'steamclient_loader_x86.exe'
-  if (await lstatOrNull(join(root, unusedLoader))) {
-    throw new Error('ColdClient core contains the unused loader')
-  }
-}
-
-async function validateGeneratedSettings(
-  root: string,
-  appId: number,
-  requireInterfaces: boolean,
-): Promise<void> {
-  for (const path of requiredSettingsFiles) {
-    await assertRegularFile(join(root, path), path)
-  }
-  if (requireInterfaces) {
-    await assertRegularFile(
-      join(root, 'steam_interfaces.txt'),
-      'steam_interfaces.txt',
-    )
-  }
-  if (
-    (await readFile(join(root, 'steam_appid.txt'), 'utf8')).trim() !==
-    String(appId)
-  ) {
-    throw new Error('Generated ColdClient settings contain a different AppID')
-  }
-}
-
 async function validateInstalledCore(
-  installRoot: string,
+  root: string,
   installation: ColdClientInstallation,
 ): Promise<void> {
-  const root = join(installRoot, '_ColdClient')
-  await assertRegularFile(
-    join(root, 'ColdClientLoader.ini'),
-    'ColdClientLoader.ini',
-  )
-  for (const path of requiredSettingsFiles) {
-    await assertRegularFile(join(root, 'steam_settings', path), path)
-  }
+  await assertSafeDirectory(root, 'ColdClient directory')
+  await assertSafeRelativeFile(root, 'ColdClientLoader.ini')
   if (installation.steamApiRelativePath) {
-    await assertRegularFile(
-      join(root, 'steam_settings', 'steam_interfaces.txt'),
-      'steam_interfaces.txt',
-    )
+    await assertSafeRelativeFile(root, 'steam_settings/steam_interfaces.txt')
   }
   for (const path of installation.managedCoreFiles) {
-    await assertRegularFile(join(root, ...path.split('/')), path)
+    await assertSafeRelativeFile(root, path)
   }
 }
 
@@ -992,9 +695,7 @@ async function validateCoreUpdateLive(
   previous: ColdClientInstallation,
   target: ColdClientInstallation,
 ): Promise<void> {
-  for (const path of target.managedCoreFiles) {
-    await assertRegularFile(join(root, ...path.split('/')), path)
-  }
+  await validateInstalledCore(root, target)
   const targetKeys = new Set(
     target.managedCoreFiles.map((path) => path.toLowerCase()),
   )
@@ -1003,20 +704,6 @@ async function validateCoreUpdateLive(
     if (await lstatOrNull(join(root, ...path.split('/')))) {
       throw new Error(`Removed ColdClient core file remains: ${path}`)
     }
-  }
-  await assertRegularFile(
-    join(root, 'ColdClientLoader.ini'),
-    'ColdClientLoader.ini',
-  )
-  for (const path of requiredSettingsFiles) {
-    await assertRegularFile(join(root, 'steam_settings', path), path)
-  }
-}
-
-async function assertRegularFile(path: string, label: string): Promise<void> {
-  const metadata = await lstat(path)
-  if (!metadata.isFile() || metadata.isSymbolicLink()) {
-    throw new Error(`ColdClient installation is missing ${label}`)
   }
 }
 
@@ -1032,7 +719,6 @@ async function lstatOrNull(path: string) {
 function applySavedConfiguration(
   draft: ColdClientSetupDraft,
   installation: ColdClientInstallation,
-  gbe: ArtifactDescriptor,
 ): ColdClientSetupDraft {
   const selectedExecutable = draft.executableCandidates.includes(
     installation.executableRelativePath,
@@ -1073,7 +759,6 @@ function applySavedConfiguration(
     launchArguments: installation.launchArguments,
     launchArgumentSource: launchSource,
     warnings,
-    gbe: { assetId: gbe.assetId, tag: gbe.tag },
   }
 }
 

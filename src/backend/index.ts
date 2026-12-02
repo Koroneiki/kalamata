@@ -100,7 +100,7 @@ export class SteamService {
     dataRoot: string,
     defaults: SteamSettingsDefaults,
     readStatsSchema: StatsSchemaSource,
-    installedDepotIds?: readonly number[],
+    installedDepotIds: readonly number[],
   ) {
     const { generateSteamSettings } =
       await import('./steam-settings/generator.ts')

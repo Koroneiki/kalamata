@@ -26,6 +26,20 @@ const CORE_STAGING_PREFIX = '.Kalamata-coldclient-core-staging-'
 const CORE_BACKUP_PREFIX = '.Kalamata-coldclient-core-backup-'
 const SETTINGS_LIVE_PATH = '_ColdClient/steam_settings'
 
+// Old replacement journals still contain fields removed from the installation table.
+const journalInstallationSchema = coldClientInstallationSchema
+  .safeExtend({
+    gseAssetId: z.number().optional(),
+    generatedDepotFingerprint: z.string().optional(),
+  })
+  .transform(
+    ({
+      gseAssetId: _asset,
+      generatedDepotFingerprint: _fingerprint,
+      ...record
+    }) => record,
+  )
+
 const directoryAffectedFileSchema = z
   .object({ path: z.string().min(1), existed: z.boolean() })
   .strict()
@@ -44,8 +58,8 @@ const journalSchema = z
     kind: z.enum(['setup', 'regenerate', 'update-core']),
     appId: z.number().int().positive().max(4_294_967_295),
     installRoot: z.string().min(1),
-    previousInstallation: coldClientInstallationSchema.nullable(),
-    targetInstallation: coldClientInstallationSchema,
+    previousInstallation: journalInstallationSchema.nullable(),
+    targetInstallation: journalInstallationSchema,
     liveRelativePath: z.enum([LIVE_NAME, SETTINGS_LIVE_PATH]),
     stagingRelativePath: z.string().min(1),
     backupRelativePath: z.string().min(1),
@@ -178,24 +192,6 @@ export class ColdClientReplacementService {
     this.#reportCleanupError = options.reportCleanupError ?? (() => {})
   }
 
-  async replaceSetup(options: ReplaceSetupOptions): Promise<void> {
-    return this.replaceDirectory(options, {
-      kind: 'setup',
-      liveRelativePath: LIVE_NAME,
-      stagingPrefix: STAGING_PREFIX,
-      backupPrefix: BACKUP_PREFIX,
-    })
-  }
-
-  async replaceConfiguration(options: ReplaceSetupOptions): Promise<void> {
-    return this.replaceDirectory(options, {
-      kind: 'regenerate',
-      liveRelativePath: LIVE_NAME,
-      stagingPrefix: REGENERATION_STAGING_PREFIX,
-      backupPrefix: REGENERATION_BACKUP_PREFIX,
-    })
-  }
-
   async replaceCore(options: ReplaceSetupOptions): Promise<void> {
     const installRoot = await canonicalDirectory(options.installRoot)
     const stagingDirectory = await canonicalDirectory(options.stagingDirectory)
@@ -270,38 +266,28 @@ export class ColdClientReplacementService {
     )
   }
 
-  private async replaceDirectory(
-    options: ReplaceSetupOptions,
-    paths: {
-      kind: 'setup' | 'regenerate'
-      liveRelativePath: typeof LIVE_NAME | typeof SETTINGS_LIVE_PATH
-      stagingPrefix: string
-      backupPrefix: string
-    },
-  ): Promise<void> {
+  async replaceSetup(options: ReplaceSetupOptions): Promise<void> {
     const installRoot = await canonicalDirectory(options.installRoot)
     const stagingDirectory = await canonicalDirectory(options.stagingDirectory)
     const stagingRelativePath = directChildName(
       installRoot,
       stagingDirectory,
-      paths.stagingPrefix,
+      STAGING_PREFIX,
     )
-    const live = join(installRoot, ...paths.liveRelativePath.split('/'))
+    const live = join(installRoot, LIVE_NAME)
     const oldLiveExisted = await directoryExists(live)
     const journal = journalSchema.parse({
       version: JOURNAL_VERSION,
-      kind: paths.kind,
+      kind: 'setup',
       appId: options.targetInstallation.appId,
       installRoot,
       previousInstallation: options.previousInstallation,
       targetInstallation: options.targetInstallation,
-      liveRelativePath: paths.liveRelativePath,
+      liveRelativePath: LIVE_NAME,
       stagingRelativePath,
-      backupRelativePath: `${paths.backupPrefix}${randomUUID()}`,
+      backupRelativePath: `${BACKUP_PREFIX}${randomUUID()}`,
       filesystemChanged: false,
-      affectedFiles: [
-        { path: paths.liveRelativePath, existed: oldLiveExisted },
-      ],
+      affectedFiles: [{ path: LIVE_NAME, existed: oldLiveExisted }],
       deferredCleanupRelativePaths: [],
       supersededJournal: null,
     })
@@ -317,9 +303,6 @@ export class ColdClientReplacementService {
       this.database.dataRoot,
     )
     if (existingJournal) {
-      if (paths.kind !== 'setup' && !this.isCleanupOnly(existingJournal)) {
-        throw new Error('Run full ColdClient setup to repair the installation')
-      }
       journal.deferredCleanupRelativePaths = cleanupPaths(existingJournal)
       journal.supersededJournal = existingJournal
     }
@@ -401,7 +384,18 @@ export class ColdClientReplacementService {
         return { status: 'recovered', direction: 'forward' }
       }
       if (sameInstallation(current, journal.previousInstallation)) {
-        if (!journal.filesystemChanged) {
+        // A crash between the two directory renames leaves only the original backup.
+        const interruptedRename =
+          !journal.filesystemChanged &&
+          journal.kind !== 'update-core' &&
+          journal.affectedFiles[0]?.existed &&
+          !(await lstatOrNull(
+            journalPathInRoot(installRoot, journal.liveRelativePath),
+          )) &&
+          (await directoryExists(
+            journalPathInRoot(installRoot, journal.backupRelativePath),
+          ))
+        if (!journal.filesystemChanged && !interruptedRename) {
           return {
             status: 'invalid',
             message: 'ColdClient replacement state is ambiguous',

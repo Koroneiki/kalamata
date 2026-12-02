@@ -4,6 +4,8 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
+  rename,
   rm,
   writeFile,
 } from 'node:fs/promises'
@@ -37,13 +39,8 @@ test('configures a complete reviewed ColdClient installation', async () => {
   await expect(access(join(fixture.installRoot, '.Kalamata'))).rejects.toThrow()
 
   expect(result).toMatchObject({
-    status: {
-      status: 'configured',
-      installedGbeTag: 'gbe-v1',
-      installedGseTag: 'gse-v1',
-      recommendationReasons: [],
-    },
-    warnings: [],
+    status: 'configured',
+    installedGbeTag: 'gbe-v1',
   })
   const live = join(fixture.installRoot, '_ColdClient')
   expect(
@@ -52,9 +49,9 @@ test('configures a complete reviewed ColdClient installation', async () => {
       'utf8',
     ),
   ).toBe('extra x64')
-  expect(
-    await readFile(join(live, 'steam_settings', 'configs.overlay.ini'), 'utf8'),
-  ).toBe('generated-overlay-default')
+  expect(await readdir(join(live, 'steam_settings'))).toEqual([
+    'steam_interfaces.txt',
+  ])
   expect(
     await readFile(
       join(live, 'steam_settings', 'steam_interfaces.txt'),
@@ -82,7 +79,6 @@ test('configures a complete reviewed ColdClient installation', async () => {
     loaderArchitecture: 'x64',
     steamApiRelativePath: 'Game/Binaries/steam_api64.dll',
     gbeAssetId: 101,
-    gseAssetId: 201,
   })
   expect(fixture.database.current?.managedCoreFiles).toEqual([
     'GameOverlayRenderer.dll',
@@ -111,26 +107,32 @@ test('a removed managed artifact does not invalidate an existing game copy', asy
   await expect(
     access(join(fixture.installRoot, '_ColdClient')),
   ).resolves.toBeNull()
-  await expect(service.inspectSetup(10, 'regenerate')).rejects.toThrow()
+  await expect(service.inspectSetup(10)).rejects.toThrow()
   fixture.activateGbeV2()
-  await expect(service.inspectSetup(10, 'regenerate')).resolves.toMatchObject({
+  await expect(service.inspectSetup(10)).resolves.toMatchObject({
     gbe: { assetId: 102 },
   })
 })
 
-test('removes a configured ColdClient without deleting game files', async () => {
+test('removes ColdClient and its interface list while preserving Steam settings and game files', async () => {
   const fixture = await createFixture()
   const service = createService(fixture)
   await service.configure(fixture.request)
+  const live = join(fixture.installRoot, '_ColdClient')
+  await writeFile(join(live, 'steam_settings', 'steam_appid.txt'), '10')
 
-  await expect(service.remove(10)).resolves.toEqual({
+  expect(await service.remove(10)).toEqual({
     status: 'not-configured',
   })
 
   expect(fixture.database.current).toBeNull()
+  await expect(access(join(live, 'steamclient64.dll'))).rejects.toThrow()
   await expect(
-    access(join(fixture.installRoot, '_ColdClient')),
+    access(join(live, 'steam_settings', 'steam_interfaces.txt')),
   ).rejects.toThrow()
+  expect(
+    await readFile(join(live, 'steam_settings', 'steam_appid.txt'), 'utf8'),
+  ).toBe('10')
   await expect(
     access(join(fixture.installRoot, 'Game', 'Binaries', 'Game.exe')),
   ).resolves.toBeNull()
@@ -148,7 +150,7 @@ test('removes ColdClient after all game depots are uninstalled', async () => {
 
   expect(fixture.database.current).toBeNull()
   await expect(
-    access(join(fixture.installRoot, '_ColdClient')),
+    access(join(fixture.installRoot, '_ColdClient', 'steamclient64.dll')),
   ).rejects.toThrow()
 })
 
@@ -220,34 +222,10 @@ test('reports configured installations with missing interfaces as invalid', asyn
   })
 })
 
-test('releases the install-path lock when post-commit cleanup fails', async () => {
-  const fixture = await createFixture()
-  fixture.generatedApp = '\0'
-  let released = false
-  const cleanupErrors: Error[] = []
-  const service = createService(fixture, () => fixture.draft, {
-    acquireLock: async () => async () => {
-      released = true
-    },
-    reportCleanupError: (error) => cleanupErrors.push(error),
-  })
-
-  await expect(service.configure(fixture.request)).resolves.toMatchObject({
-    status: { status: 'configured' },
-  })
-  expect(released).toBe(true)
-  expect(cleanupErrors).toHaveLength(1)
-})
-
 test('rejects a dependency change after review before replacing game files', async () => {
   const fixture = await createFixture()
-  let inspections = 0
-  const service = createService(fixture, () => {
-    inspections += 1
-    return inspections === 1
-      ? fixture.draft
-      : { ...fixture.draft, gbe: { assetId: 999, tag: 'changed' } }
-  })
+  fixture.activateGbeV2()
+  const service = createService(fixture)
 
   await expect(service.configure(fixture.request)).rejects.toThrow(
     'dependencies changed',
@@ -266,15 +244,30 @@ test('rejects every mutating operation outside Windows', async () => {
   })
 
   expect(() => service.configure(fixture.request)).toThrow('only on Windows')
-  expect(() => service.regenerate(fixture.request)).toThrow('only on Windows')
+  expect(() => service.remove(10)).toThrow('only on Windows')
   expect(() => service.updateCore(10)).toThrow('only on Windows')
 })
 
-test('regenerates reviewed settings and loader choices while preserving custom files', async () => {
+test('sets up ColdClient after Steam settings generation and preserves those settings when editing setup', async () => {
   const fixture = await createFixture()
   const service = createService(fixture)
+  const live = join(fixture.installRoot, '_ColdClient')
+  const settings = join(live, 'steam_settings')
+  await mkdir(settings)
+  await writeFile(join(settings, 'configs.overlay.ini'), 'existing-overlay')
+  await writeFile(join(settings, 'steam_appid.txt'), '10')
+  const stage = join(live, '.steam_settings.stage')
+  await mkdir(stage)
+  await writeFile(`${stage}.owner`, 'Kalamata steam_settings publication v1\n')
+  await rename(settings, join(stage, 'previous'))
   await service.configure(fixture.request)
-  const review = await service.inspectSetup(10, 'regenerate')
+  expect(await readFile(join(settings, 'configs.overlay.ini'), 'utf8')).toBe(
+    'existing-overlay',
+  )
+  expect(await readFile(join(settings, 'steam_interfaces.txt'), 'utf8')).toBe(
+    'interfaces',
+  )
+  const review = await service.inspectSetup(10)
   expect(review).toMatchObject({
     selectedExecutableRelativePath: 'Game/Binaries/Game.exe',
     selectedSteamApiRelativePath: 'Game/Binaries/steam_api64.dll',
@@ -284,16 +277,14 @@ test('regenerates reviewed settings and loader choices while preserving custom f
     gbe: { assetId: 101, tag: 'gbe-v1' },
   })
   expect(review.warnings).not.toContain('existing-cold-client-will-be-replaced')
-  const live = join(fixture.installRoot, '_ColdClient')
   const coreBefore = await readFile(join(live, 'steamclient64.dll'))
   await writeFile(join(live, 'custom-user-file.dll'), 'preserve me')
   await writeFile(
     join(live, 'steam_settings', 'custom-user-file.txt'),
-    'remove me',
+    'preserve me',
   )
-  await writeGeneratedSettings(fixture.generatedSettings, 'regenerated-overlay')
 
-  const result = await service.regenerate({
+  const result = await service.configure({
     ...fixture.request,
     executableRelativePath: 'Alternate.exe',
     steamApiRelativePath: 'Game/Binaries/steam_api.dll',
@@ -302,12 +293,7 @@ test('regenerates reviewed settings and loader choices while preserving custom f
     launchArgumentSource: null,
   })
 
-  expect(result).toMatchObject({
-    status: {
-      status: 'configured',
-      recommendationReasons: [],
-    },
-  })
+  expect(result).toMatchObject({ status: 'configured' })
   expect(await readFile(join(live, 'ColdClientLoader.ini'), 'utf8')).toContain(
     'Exe=..\\Alternate.exe\r\n',
   )
@@ -326,10 +312,10 @@ test('regenerates reviewed settings and loader choices while preserving custom f
   ).rejects.toThrow()
   expect(
     await readFile(join(live, 'steam_settings', 'configs.overlay.ini'), 'utf8'),
-  ).toBe('regenerated-overlay')
-  await expect(
-    access(join(live, 'steam_settings', 'custom-user-file.txt')),
-  ).rejects.toThrow()
+  ).toBe('existing-overlay')
+  expect(await readFile(join(settings, 'custom-user-file.txt'), 'utf8')).toBe(
+    'preserve me',
+  )
   expect(fixture.database.current?.configuredAt).toBe(3000)
   expect(fixture.database.current).toMatchObject({
     executableRelativePath: 'Alternate.exe',
@@ -370,11 +356,13 @@ test('updates only managed core files and preserves custom configuration', async
   await service.configure(fixture.request)
   const live = join(fixture.installRoot, '_ColdClient')
   const loaderBefore = await readFile(join(live, 'ColdClientLoader.ini'))
+  await writeFile(
+    join(live, 'steam_settings', 'configs.overlay.ini'),
+    'existing-overlay',
+  )
   const settingsBefore = await readFile(
     join(live, 'steam_settings', 'configs.overlay.ini'),
   )
-  const previousFingerprint =
-    fixture.database.current?.generatedDepotFingerprint
   await mkdir(join(live, 'extra_dlls', 'custom'), { recursive: true })
   await writeFile(join(live, 'extra_dlls', 'custom', 'user.dll'), 'custom')
   await writeFile(join(live, 'steamclient.dll'), 'damaged')
@@ -405,8 +393,6 @@ test('updates only managed core files and preserves custom configuration', async
   ).toEqual(settingsBefore)
   expect(fixture.database.current).toMatchObject({
     gbeAssetId: 102,
-    gseAssetId: 201,
-    generatedDepotFingerprint: previousFingerprint,
     configuredAt: 3000,
   })
 })
@@ -415,8 +401,6 @@ function createService(
   fixture: Awaited<ReturnType<typeof createFixture>>,
   inspect: () => ColdClientSetupDraft = () => fixture.draft,
   options: {
-    acquireLock?: () => Promise<() => Promise<void>>
-    reportCleanupError?: (error: Error) => void
     platform?: NodeJS.Platform
   } = {},
 ): ColdClientService {
@@ -429,17 +413,16 @@ function createService(
   return new ColdClientService(
     fixture.database,
     fixture.dependencies,
-    { inspect: async () => inspect() },
     {
-      generate: async () => ({
-        gseAssetId: 201,
-        appDirectory: fixture.generatedApp,
-        steamSettingsDirectory: fixture.generatedSettings,
-        warnings: [],
-      }),
+      inspect: async () => {
+        const gbe = fixture.dependencies.activeArtifact('gbe')
+        if (!gbe) throw new Error('GBE Fork is missing')
+        return { ...inspect(), gbe: { assetId: gbe.assetId, tag: gbe.tag } }
+      },
     },
     {
       generate: async (_executable, _dll, _temporary, destination) => {
+        await mkdir(join(destination, '..'), { recursive: true })
         await writeFile(destination, 'interfaces')
       },
     },
@@ -448,8 +431,7 @@ function createService(
     {
       platform: options.platform ?? 'win32',
       now: () => 3000,
-      acquireLock: options.acquireLock ?? (async () => async () => {}),
-      reportCleanupError: options.reportCleanupError,
+      acquireLock: async () => async () => {},
     },
   )
 }
@@ -461,8 +443,6 @@ async function createFixture() {
   const gbeV2Root = join(root, 'gbe-v2')
   const core = join(gbeRoot, 'release', 'steamclient_experimental')
   const coreV2 = join(gbeV2Root, 'release', 'steamclient_experimental')
-  const generatedApp = join(root, 'gse-output', '10')
-  const generatedSettings = join(generatedApp, 'steam_settings')
   await Promise.all([
     mkdir(join(installRoot, 'Game', 'Binaries'), { recursive: true }),
     mkdir(join(installRoot, '_ColdClient'), { recursive: true }),
@@ -471,7 +451,6 @@ async function createFixture() {
     mkdir(join(gbeRoot, 'release', 'tools', 'generate_interfaces'), {
       recursive: true,
     }),
-    mkdir(generatedSettings, { recursive: true }),
   ])
   await Promise.all([
     writeFile(join(installRoot, 'Game', 'Binaries', 'Game.exe'), 'game'),
@@ -528,33 +507,20 @@ async function createFixture() {
       'generator',
     ),
   ])
-  await writeGeneratedSettings(generatedSettings, 'generated-overlay-default')
-
   const gbe = artifact('gbe', 101, 'gbe-v1')
   const gbeV2 = artifact('gbe', 102, 'gbe-v2')
-  const gse = artifact('gse', 201, 'gse-v1')
   const artifacts = new Map([
     ['gbe:101', gbe],
     ['gbe:102', gbeV2],
-    ['gse:201', gse],
   ])
   let activeGbe: ArtifactDescriptor | null = gbe
   const dependencies = {
-    activeArtifact: (dependencyId: 'gbe' | 'gse') =>
-      dependencyId === 'gbe' ? activeGbe : gse,
-    artifact: (dependencyId: 'gbe' | 'gse', assetId: number) =>
+    activeArtifact: (_dependencyId: 'gbe') => activeGbe,
+    artifact: (dependencyId: 'gbe', assetId: number) =>
       artifacts.get(`${dependencyId}:${assetId}`) ?? null,
-    validateArtifactSnapshot: async (
-      dependencyId: 'gbe' | 'gse',
-      assetId: number,
-    ) => ({
+    validateArtifactSnapshot: async (dependencyId: 'gbe', assetId: number) => ({
       descriptor: artifacts.get(`${dependencyId}:${assetId}`)!,
-      directory:
-        dependencyId === 'gse'
-          ? join(root!, 'gse')
-          : assetId === 102
-            ? gbeV2Root
-            : gbeRoot,
+      directory: assetId === 102 ? gbeV2Root : gbeRoot,
     }),
   }
   const database = new FakeDatabase(installRoot)
@@ -589,7 +555,6 @@ async function createFixture() {
     warnings: ['existing-cold-client-will-be-replaced'],
     existingColdClient: true,
     gbe: { assetId: 101, tag: 'gbe-v1' },
-    gse: { assetId: 201, tag: 'gse-v1' },
   }
   const request: ColdClientSetupRequest = {
     appId: 10,
@@ -599,12 +564,9 @@ async function createFixture() {
     launchArguments: '-windowed',
     launchArgumentSource: '0',
     gbeAssetId: 101,
-    gseAssetId: 201,
   }
   return {
     installRoot,
-    generatedApp,
-    generatedSettings,
     dependencies,
     database,
     draft,
@@ -655,7 +617,7 @@ class FakeDatabase {
 }
 
 function artifact(
-  dependencyId: 'gbe' | 'gse',
+  dependencyId: 'gbe',
   assetId: number,
   tag: string,
 ): ArtifactDescriptor {
@@ -685,18 +647,4 @@ function loaderIni(): string {
     'DllsToInjectFolder=',
     '',
   ].join('\r\n')
-}
-
-async function writeGeneratedSettings(
-  directory: string,
-  overlay: string,
-): Promise<void> {
-  await mkdir(directory, { recursive: true })
-  await Promise.all([
-    ...['configs.app.ini', 'configs.main.ini', 'configs.user.ini'].map((name) =>
-      writeFile(join(directory, name), name),
-    ),
-    writeFile(join(directory, 'configs.overlay.ini'), overlay),
-    writeFile(join(directory, 'steam_appid.txt'), '10'),
-  ])
 }

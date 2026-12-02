@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { coldClientDepotFingerprint } from '../../../src/backend/cold-client/depot-fingerprint.ts'
 import { updateColdClientLoaderIni } from '../../../src/backend/cold-client/ini.ts'
 import { ColdClientInterfaceGenerator } from '../../../src/backend/cold-client/interface-generator.ts'
 import {
@@ -18,15 +17,6 @@ let root: string | undefined
 afterEach(async () => {
   if (root) await removeTemporaryDirectory(root)
   root = undefined
-})
-
-test('fingerprints installed depots in depot ID order', () => {
-  expect(
-    coldClientDepotFingerprint([
-      { depotId: 20, installedManifestId: '300' },
-      { depotId: 10, installedManifestId: '200' },
-    ]),
-  ).toBe('b1163520d7a9bf78f61417bbeebaa21c58b58990eaa4394075ef3c9fc05429ad')
 })
 
 describe('ColdClient loader INI', () => {

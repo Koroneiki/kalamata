@@ -56,7 +56,6 @@ import {
 import { useOperationStore } from '@/stores/operation'
 import { useColdClientOperationStore } from '@/stores/cold-client-operation'
 import type { AppDepot, AppDetails } from '@/types/rpc'
-import type { ColdClientSetupMode } from '@/types/cold-client'
 import { filterDepots } from '@/utils/depots'
 import { publicReviewResources } from '@/utils/depot-operation'
 
@@ -73,14 +72,12 @@ const queryCache = useQueryCache()
 const mutationCache = useMutationCache()
 const { data: settings } = useSettingsQuery()
 const { data: coldClientDependencies } = useColdClientDependenciesQuery()
-const coldClientReady = computed(
-  () =>
-    Boolean(coldClientDependencies.value?.loginFileExists) &&
-    Boolean(
-      coldClientDependencies.value?.dependencies.every(
-        ({ currentAssetId }) => currentAssetId !== null,
-      ),
-    ),
+const coldClientReady = computed(() =>
+  Boolean(
+    coldClientDependencies.value?.dependencies.find(
+      ({ dependencyId }) => dependencyId === 'gbe',
+    )?.currentAssetId,
+  ),
 )
 const parsedAppId = computed(() =>
   steamIdStringSchema.safeParse(String(route.params.appId)),
@@ -111,7 +108,6 @@ const gameSettingsOpen = ref(false)
 const removeDialogOpen = ref(false)
 const removeColdClientDialogOpen = ref(false)
 const coldClientSetupOpen = ref(false)
-const coldClientSetupMode = ref<ColdClientSetupMode>('setup')
 const mutationError = ref('')
 const manifestError = ref('')
 const acquiringManifests = reactive(new Set<string>())
@@ -525,14 +521,6 @@ function openColdClientSetup() {
     void router.push('/settings')
     return
   }
-  coldClientSetupMode.value = 'setup'
-  coldClientSetupOpen.value = true
-}
-
-function regenerateColdClient() {
-  gameSettingsOpen.value = false
-  mutationError.value = ''
-  coldClientSetupMode.value = 'regenerate'
   coldClientSetupOpen.value = true
 }
 
@@ -821,7 +809,6 @@ async function browseLocalFiles() {
             :app-id="data.appId"
             :app-name="data.name"
             :install-path="data.installPath"
-            :mode="coldClientSetupMode"
             @update:open="coldClientSetupOpen = $event"
             @error="mutationError = $event"
           />
@@ -839,18 +826,26 @@ async function browseLocalFiles() {
 
         <GameSettingsDialog
           v-if="data.inLibrary && hasGameSettings"
+          :key="data.appId"
           :open="gameSettingsOpen"
+          :app-id="data.appId"
           :app-name="data.name"
           :verify-available="hasLocalInstallationActions"
           :verify-disabled="globalOperationBusy"
           :cold-client-status="coldClientStatus"
           :cold-client-ready="coldClientReady"
           :cold-client-disabled="globalOperationBusy || coldClientMutationBusy"
+          :steam-settings-available="
+            Boolean(
+              coldClientDependencies?.supported &&
+              hasInstalledDepots &&
+              data.installPath,
+            )
+          "
           @update:open="gameSettingsOpen = $event"
           @verify="verifyGameFiles"
           @remove-cold-client="openRemoveColdClientDialog"
           @setup-cold-client="openColdClientSetup"
-          @regenerate-cold-client="regenerateColdClient"
           @update-cold-client-core="updateColdClient"
         />
       </template>

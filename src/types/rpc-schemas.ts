@@ -14,9 +14,8 @@ import {
   publicBuildSnapshotSchema,
 } from './build-history.ts'
 import {
-  coldClientConfigurationWarnings,
+  coldClientDependencyIds,
   coldClientDependencyIdSchema,
-  coldClientSetupModes,
   coldClientDetectionSourceSchema,
   coldClientLoaderArchitectureSchema,
   coldClientOperationKinds,
@@ -56,15 +55,14 @@ export const coldClientDependencyStatusSchema = strict({
   supported: z.boolean(),
   dependencies: z
     .array(coldClientDependencyItemStatusSchema)
-    .length(3)
+    .length(coldClientDependencyIds.length)
     .refine(
       (items) =>
-        new Set(items.map(({ dependencyId }) => dependencyId)).size === 3,
+        new Set(items.map(({ dependencyId }) => dependencyId)).size ===
+        items.length,
       'Dependency statuses must be unique',
     ),
   lastCheckedAt: z.number().int().nonnegative().safe().nullable(),
-  loginFileExists: z.boolean(),
-  loginDirectory: z.string().nullable(),
 })
 const coldClientLaunchOptionSchema = strict({
   key: z.string().regex(/^\d+$/u),
@@ -97,7 +95,6 @@ const coldClientSetupDraftSchema = strict({
   warnings: z.array(coldClientSetupWarningSchema),
   existingColdClient: z.boolean(),
   gbe: coldClientSetupDependencySchema,
-  gse: coldClientSetupDependencySchema,
 }).superRefine((draft, ctx) => {
   if (
     draft.selectedExecutableRelativePath !== null &&
@@ -175,24 +172,12 @@ const coldClientStatusSchema = z.discriminatedUnion('status', [
   strict({
     status: z.literal('configured'),
     coreUpdateAvailable: z.boolean(),
-    recommendationReasons: z
-      .array(z.enum(['depots-changed', 'gse-updated']))
-      .refine(
-        (reasons) => new Set(reasons).size === reasons.length,
-        'Recommendation reasons must be unique',
-      ),
     installedGbeTag: z.string().min(1).nullable(),
     availableGbeTag: z.string().min(1).nullable(),
-    installedGseTag: z.string().min(1).nullable(),
-    availableGseTag: z.string().min(1).nullable(),
     lastConfiguredAt: z.number().int().nonnegative().safe(),
   }),
   strict({ status: z.literal('invalid'), message: z.string().min(1) }),
 ])
-const coldClientConfigurationResultSchema = strict({
-  status: coldClientStatusSchema,
-  warnings: z.array(z.enum(coldClientConfigurationWarnings)),
-})
 const manifestTargetSchema = strict({
   depotId: steamIdSchema,
   manifestId: manifestIdSchema,
@@ -543,14 +528,9 @@ const rpcRequestSchemas = {
         'Dependencies must be unique',
       ),
   }),
-  openColdClientLoginDirectory: emptySchema,
-  inspectColdClientSetup: strict({
-    appId: steamIdSchema,
-    mode: z.enum(coldClientSetupModes),
-  }),
+  inspectColdClientSetup: idRequestSchema,
   getColdClientStatus: idRequestSchema,
   configureColdClient: coldClientSetupRequestSchema,
-  regenerateColdClientConfiguration: coldClientSetupRequestSchema,
   updateColdClientCore: idRequestSchema,
   removeColdClient: idRequestSchema,
   getColdClientOperation: emptySchema,
@@ -634,16 +614,14 @@ export const rpcResponseSchemas = {
     steamSettingsDirectory: z.string(),
     stats: z.enum(['generated', 'retained', 'unavailable']),
     warnings: z.array(z.string()),
-  }).nullable(),
+  }),
   getColdClientDependencies: coldClientDependencyStatusSchema,
   checkColdClientDependencyUpdates: coldClientDependencyStatusSchema,
   removeColdClientDependency: coldClientDependencyStatusSchema,
   updateColdClientDependencies: coldClientDependencyStatusSchema,
-  openColdClientLoginDirectory: z.void(),
   inspectColdClientSetup: coldClientSetupDraftSchema,
   getColdClientStatus: coldClientStatusSchema,
-  configureColdClient: coldClientConfigurationResultSchema,
-  regenerateColdClientConfiguration: coldClientConfigurationResultSchema,
+  configureColdClient: coldClientStatusSchema,
   updateColdClientCore: coldClientStatusSchema,
   removeColdClient: coldClientStatusSchema,
   getColdClientOperation: coldClientOperationSnapshotSchema,

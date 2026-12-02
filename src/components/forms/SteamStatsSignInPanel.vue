@@ -4,7 +4,6 @@ import { useIntervalFn } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 import {
   cancelSteamStatsSignIn,
-  generateSteamSettings,
   getSteamStatsSignIn,
   signOutSteamStats,
   startSteamStatsSignIn,
@@ -13,23 +12,11 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import type { ColdClientDependencyStatus } from '@/types/cold-client'
-import { steamIdStringSchema } from '@/types/schemas'
 import type { SteamStatsSignIn } from '@/types/steam-stats'
-
-const props = defineProps<{
-  dependencies?: ColdClientDependencyStatus
-}>()
-const gbeInstalled = computed(() =>
-  props.dependencies?.dependencies.some(
-    (item) => item.dependencyId === 'gbe' && item.currentAssetId !== null,
-  ),
-)
 
 const accountName = ref('')
 const password = ref('')
 const code = ref('')
-const appId = ref('')
 const signInKey = ['steam-stats-sign-in'] as const
 const queryCache = useQueryCache()
 const {
@@ -105,47 +92,12 @@ const signInMessage = computed(() => {
   )
   return [...requestErrors, statusError].find(Boolean)
 })
-const {
-  mutate: generate,
-  data: output,
-  error: generationError,
-  isLoading: generating,
-} = useMutation({ mutation: generateSteamSettings })
-const appIdToGenerate = computed(() => {
-  const parsed = steamIdStringSchema.safeParse(appId.value.trim())
-  if (gbeInstalled.value && parsed.success) return parsed.data
-})
-const canGenerate = computed(
-  () =>
-    appIdToGenerate.value !== undefined &&
-    !generating.value &&
-    !changingSignIn.value &&
-    !changing.value,
-)
-const generationHelp = computed(() => {
-  if (gbeInstalled.value)
-    return 'Choose a folder. Kalamata writes to <folder>/<AppID>/steam_settings.'
-  if (props.dependencies?.supported === false)
-    return 'Generating requires GBE Fork, which can be downloaded in the Windows build.'
-  return 'Download GBE Fork under ColdClient dependencies to generate Steam settings.'
-})
-
-function submitGeneration() {
-  const id = appIdToGenerate.value
-  if (canGenerate.value && id !== undefined) generate(id)
-}
-
-const statsLabels = {
-  generated: 'Stats generated.',
-  retained: 'Existing stats kept.',
-  unavailable: 'No stats file was generated.',
-}
 </script>
 
 <template>
   <section class="border-border bg-card mt-6 overflow-hidden rounded-xl border">
     <div class="p-4 sm:p-5">
-      <h2 class="text-sm font-medium">Steam settings</h2>
+      <h2 class="text-sm font-medium">Steam sign-in</h2>
       <p class="text-muted-foreground mt-1 text-sm">
         Sign in once to fetch typed stats, achievement progress, and translated
         achievement text. Public metadata is available without signing in.
@@ -271,51 +223,6 @@ const statsLabels = {
         role="alert"
       >
         {{ signInMessage }}
-      </p>
-    </div>
-    <div class="border-border border-t p-4 sm:p-5">
-      <form class="space-y-2" @submit.prevent="submitGeneration">
-        <Label for="steam-settings-appid">Steam AppID</Label>
-        <div class="flex flex-wrap gap-2">
-          <Input
-            id="steam-settings-appid"
-            v-model="appId"
-            class="max-w-40"
-            inputmode="numeric"
-            required
-          />
-          <Button type="submit" :disabled="!canGenerate">
-            {{ generating ? 'Generating…' : 'Generate steam_settings…' }}
-          </Button>
-        </div>
-        <p class="text-muted-foreground text-xs">
-          {{ generationHelp }}
-        </p>
-      </form>
-      <div
-        v-if="output && !generating && !generationError"
-        class="mt-3 space-y-1 text-sm"
-        role="status"
-      >
-        <p>{{ statsLabels[output.stats] }}</p>
-        <p class="text-muted-foreground wrap-break-word">
-          {{ output.steamSettingsDirectory }}
-        </p>
-        <ul
-          v-if="output.warnings.length"
-          class="text-muted-foreground list-disc space-y-1 pl-4"
-        >
-          <li v-for="warning in output.warnings" :key="warning">
-            {{ warning }}
-          </li>
-        </ul>
-      </div>
-      <p
-        v-if="generationError"
-        class="text-destructive mt-3 text-sm"
-        role="alert"
-      >
-        {{ generationError.message }}
       </p>
     </div>
   </section>

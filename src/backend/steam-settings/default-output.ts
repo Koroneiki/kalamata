@@ -55,7 +55,7 @@ export function configFiles(
   appSections: string[][],
   language: string,
 ) {
-  // Apply the GSE preset on top of the installed GBE release's newer defaults.
+  // Keep the game preset while inheriting new settings from the installed GBE release.
   const edits = new Map([
     ['configs.app.ini', [['[app::general]', 'purchase_date='], ...appSections]],
     [

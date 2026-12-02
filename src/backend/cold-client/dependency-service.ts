@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
   access,
-  copyFile,
   mkdir,
   open,
   readFile,
@@ -96,24 +95,12 @@ const definitions = {
       ),
     ],
   },
-  gse: {
-    dependencyId: 'gse',
-    repository: 'alex47exe/gse_fork_tools',
-    assetName: 'gen_emu_cfg-Windows-Release.7z',
-    archive: true,
-    requiredFiles: [
-      'generate_emu_config/generate_emu_config.exe',
-      'generate_emu_config/_internal/python312.dll',
-      'generate_emu_config/_DEFAULT/1/steam_settings/configs.overlay.ini',
-    ],
-  },
 } satisfies Record<ColdClientDependencyId, DependencyDefinition>
 export const automaticCheckIntervalMs = 60 * 60 * 1000
 
 export class ColdClientDependencyService {
   readonly root: string
   readonly dependenciesRoot: string
-  readonly loginFilename = 'my_login.txt'
   readonly #metadataPath: string
   readonly #downloadsRoot: string
   readonly #stagingRoot: string
@@ -166,14 +153,6 @@ export class ColdClientDependencyService {
   }
 
   private async buildStatus(): Promise<ColdClientDependencyStatus> {
-    const activeGseId = this.#metadata.active.gse
-    const loginDirectory =
-      activeGseId === null
-        ? null
-        : join(
-            this.artifactDirectory('gse', activeGseId),
-            'generate_emu_config',
-          )
     const dependencies = await Promise.all(
       coldClientDependencyIds.map(async (dependencyId) =>
         this.dependencyStatus(
@@ -186,10 +165,6 @@ export class ColdClientDependencyService {
       supported: this.#platform === 'win32',
       dependencies,
       lastCheckedAt: this.#metadata.lastCheckedAt,
-      loginFileExists:
-        loginDirectory !== null &&
-        (await exists(join(loginDirectory, this.loginFilename))),
-      loginDirectory,
     }
   }
 
@@ -350,8 +325,6 @@ export class ColdClientDependencyService {
     )
   }
 
-  // Called through the orchestration service's dependency contract.
-  // fallow-ignore-next-line unused-class-member
   async validateArtifactSnapshot(
     dependencyId: ColdClientDependencyId,
     assetId: number,
@@ -488,18 +461,6 @@ export class ColdClientDependencyService {
     await this.#mutex.runExclusive(async () => {
       signal.throwIfAborted()
       const dependencyId = descriptor.dependencyId
-      let oldLogin: string | null = null
-      if (dependencyId === 'gse') {
-        const activeId = this.#metadata.active.gse
-        if (activeId !== null) {
-          const candidate = join(
-            this.artifactDirectory('gse', activeId),
-            'generate_emu_config',
-            this.loginFilename,
-          )
-          if (await exists(candidate)) oldLogin = candidate
-        }
-      }
       await validateInventory(
         stagingDirectory,
         definitions[dependencyId].requiredFiles,
@@ -518,30 +479,11 @@ export class ColdClientDependencyService {
         } catch {
           valid = false
         }
-        if (valid) {
-          if (oldLogin) {
-            await copyFile(
-              oldLogin,
-              join(destination, 'generate_emu_config', this.loginFilename),
-            )
-          }
-        } else {
-          if (oldLogin) {
-            await copyFile(
-              oldLogin,
-              join(stagingDirectory, 'generate_emu_config', this.loginFilename),
-            )
-          }
+        if (!valid) {
           await rm(destination, { recursive: true, force: true })
           await rename(stagingDirectory, destination)
         }
       } else {
-        if (oldLogin) {
-          await copyFile(
-            oldLogin,
-            join(stagingDirectory, 'generate_emu_config', this.loginFilename),
-          )
-        }
         await rename(stagingDirectory, destination)
       }
       await this.#metadataMutex.runExclusive(async () => {
@@ -752,9 +694,26 @@ async function readDependencyMetadata(
   path: string,
 ): Promise<DependencyMetadata> {
   try {
-    return dependencyMetadataSchema.parse(
-      JSON.parse(await readFile(path, 'utf8')),
-    )
+    const stored: unknown = JSON.parse(await readFile(path, 'utf8'))
+    // Older caches also tracked a GSE Tools release. Keep the installed GBE and 7-Zip records.
+    const legacy = z
+      .object({
+        active: z.looseObject({ gse: z.unknown() }),
+        artifacts: z.array(z.looseObject({ dependencyId: z.string() })),
+      })
+      .loose()
+      .safeParse(stored)
+    if (legacy.success && Object.hasOwn(legacy.data.active, 'gse')) {
+      const { gse: _removed, ...active } = legacy.data.active
+      return dependencyMetadataSchema.parse({
+        ...legacy.data,
+        active,
+        artifacts: legacy.data.artifacts.filter(
+          (artifact) => artifact.dependencyId !== 'gse',
+        ),
+      })
+    }
+    return dependencyMetadataSchema.parse(stored)
   } catch (error) {
     if (filesystemErrorCode(error) === 'ENOENT')
       return emptyDependencyMetadata()
@@ -762,22 +721,6 @@ async function readDependencyMetadata(
       cause: error,
     })
   }
-}
-
-// Use the same on-disk active install for the desktop and the read-only CLI.
-export async function resolveGbeSettingsExamples(userDataRoot: string) {
-  const cache = dependencyCache(userDataRoot)
-  const { active } = await readDependencyMetadata(join(cache, 'metadata.json'))
-  const installMessage =
-    'Download GBE Fork in Settings → ColdClient dependencies to generate steam_settings.'
-  if (active.gbe === null) throw new Error(installMessage)
-  const directory = artifactDirectory(cache, 'gbe', active.gbe)
-  try {
-    await validateRequiredFiles(directory, definitions.gbe.requiredFiles)
-  } catch (error) {
-    throw new Error(installMessage, { cause: error })
-  }
-  return join(directory, gbeSettingsExamplesPath)
 }
 
 function dependencyState(

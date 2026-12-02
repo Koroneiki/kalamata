@@ -200,19 +200,30 @@ test('generates published metadata and retains known DLC and inventory data on p
   }
   const products = new ProductInfoService(session)
   const root = await mkdtemp(join(tmpdir(), 'kalamata-steam-settings-'))
+  const coldClient = join(root, '_ColdClient')
   const options = {
     dataRoot: join(root, 'data'),
+    installedDepotIds: [101, 102],
     defaults,
     products,
     session,
     fetcher,
   }
   try {
+    const settings = join(coldClient, 'steam_settings')
+    const interfaces = join(settings, 'steam_interfaces.txt')
+    await mkdir(settings, { recursive: true })
+    await writeFile(interfaces, 'SteamClient020\n')
+    await writeFile(join(coldClient, 'ColdClientLoader.ini'), 'loader')
     const { steamSettingsDirectory, warnings } = await generateSteamSettings(
       100,
-      root,
+      coldClient,
       options,
     )
+    expect(await readFile(interfaces, 'utf8')).toBe('SteamClient020\n')
+    expect(
+      await readFile(join(coldClient, 'ColdClientLoader.ini'), 'utf8'),
+    ).toBe('loader')
     const read = async (file: string) =>
       (await readFile(join(steamSettingsDirectory, file), 'utf8')).replaceAll(
         '\r\n',
@@ -284,7 +295,8 @@ test('generates published metadata and retains known DLC and inventory data on p
       customizedInventory,
     )
     catalogAppId = 400
-    const refresh = await generateSteamSettings(100, root, options)
+    const refresh = await generateSteamSettings(100, coldClient, options)
+    expect(await readFile(interfaces, 'utf8')).toBe('SteamClient020\n')
     expect(refresh.warnings.join('\n')).toContain('does not match AppID 100')
     expect(await read('items.json')).toBe(items)
     expect(await read('default_items.json')).toBe(customizedInventory)
@@ -308,7 +320,7 @@ test('generates published metadata and retains known DLC and inventory data on p
       join(steamSettingsDirectory, 'depots.txt'),
       '101\n102\n202\n',
     )
-    await generateSteamSettings(100, root, options)
+    await generateSteamSettings(100, coldClient, options)
     expect(await read('configs.app.ini')).toContain(
       "200='First add-on'\n201=Unknown Steam app 201\n203=Store-only add-on\n300=Updated add-on",
     )
@@ -320,7 +332,7 @@ test('generates published metadata and retains known DLC and inventory data on p
     storeHasName = false
     apps.delete(200)
     apps.set(203, { common: {} })
-    const partial = await generateSteamSettings(100, root, {
+    const partial = await generateSteamSettings(100, coldClient, {
       ...options,
       installedDepotIds: [102, 101, 301],
     })
@@ -335,7 +347,7 @@ test('generates published metadata and retains known DLC and inventory data on p
     storeHasName = true
     apps.set(100, { ...apps.get(100), extended: { listofdlc: '203' } })
     products.clear(100)
-    await generateSteamSettings(100, root, options)
+    await generateSteamSettings(100, coldClient, options)
     expect(savedIniSection(await read('configs.app.ini'), 'app::dlcs')).toEqual(
       [
         '[app::dlcs]',
@@ -371,6 +383,7 @@ test('adopts an empty settings directory and rejects unverified or different App
   ini.set('configs.user.ini', '[user::general]\naccount_name=Example\n')
   const options = {
     dataRoot: join(root, 'data'),
+    installedDepotIds: [401],
     defaults: { ...defaults, ini },
     products: {
       getProductInfo: async (id: number): Promise<ProductInfo> => ({
@@ -397,7 +410,7 @@ test('adopts an empty settings directory and rejects unverified or different App
     await mkdir(sparseSettings, { recursive: true })
     await writeFile(manual, 'unverified\n')
     await expect(generateSteamSettings(appId, output, options)).rejects.toThrow(
-      'Choose a different output folder',
+      'Existing files were left untouched',
     )
     expect(await readFile(manual, 'utf8')).toBe('unverified\n')
     await rm(manual)
@@ -413,6 +426,7 @@ test('adopts an empty settings directory and rejects unverified or different App
       'configs.overlay.ini',
       'configs.user.ini',
       'controller',
+      'depots.txt',
       'fonts',
       'sounds',
       'steam_appid.txt',
@@ -429,7 +443,7 @@ test('adopts an empty settings directory and rejects unverified or different App
     expect(savedIniSection(user, 'user::saves')).toContain('local_save_path=')
     await writeFile(manual, 'custom\n')
     await expect(generateSteamSettings(100, output, options)).rejects.toThrow(
-      'Choose a different output folder',
+      'Existing files were left untouched',
     )
     expect(await readFile(manual, 'utf8')).toBe('custom\n')
     expect(
@@ -527,6 +541,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
     const generate = (output = root) =>
       generateSteamSettings(appId, output, {
         dataRoot: join(root, 'data'),
+        installedDepotIds: [appId + 1],
         defaults,
         products,
         session,
@@ -754,6 +769,7 @@ test('generates typed stats, progress, and translations and retains them on sche
   const generate = () =>
     generateSteamSettings(appId, root, {
       dataRoot,
+      installedDepotIds: [appId + 1],
       defaults,
       products,
       session,
@@ -839,7 +855,14 @@ test('generates typed stats, progress, and translations and retains them on sche
     const { steamSettingsDirectory } = await generateSteamSettings(
       appId,
       root,
-      { dataRoot, defaults, products, session, fetcher },
+      {
+        dataRoot,
+        defaults,
+        products,
+        session,
+        fetcher,
+        installedDepotIds: [appId + 1],
+      },
     )
     const output = join(steamSettingsDirectory, 'stats.json')
     expect(await readdir(steamSettingsDirectory)).not.toContain('stats.json')
@@ -980,6 +1003,7 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
   const generate = (source = products, directory = output) =>
     generateSteamSettings(appId, directory, {
       dataRoot,
+      installedDepotIds: [appId + 1],
       defaults,
       products: source,
       session,
@@ -1100,6 +1124,7 @@ test('regeneration retains bindings on failed refresh and retires only unchanged
   const generate = () =>
     generateSteamSettings(appId, root, {
       dataRoot: join(root, 'data'),
+      installedDepotIds: [appId + 1],
       defaults,
       products,
       session,

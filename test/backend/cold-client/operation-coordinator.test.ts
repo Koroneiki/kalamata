@@ -15,7 +15,6 @@ test('admits one mutation and publishes complete phase snapshots', async () => {
     started = resolve
   })
   const operation = coordinator.run('setup', 10, async (context) => {
-    context.setPhase('building')
     started()
     await new Promise<void>((resolve) => {
       release = resolve
@@ -24,7 +23,7 @@ test('admits one mutation and publishes complete phase snapshots', async () => {
     context.setPhase('validating')
   })
 
-  expect(() => coordinator.run('regenerate', 20, async () => {})).toThrow(
+  expect(() => coordinator.run('update-core', 20, async () => {})).toThrow(
     'already running',
   )
   await operationStarted
@@ -32,13 +31,6 @@ test('admits one mutation and publishes complete phase snapshots', async () => {
   await operation
 
   expect(snapshots).toEqual([
-    {
-      status: 'active',
-      appId: 10,
-      kind: 'setup',
-      phase: 'waiting-for-generator',
-      cancellable: true,
-    },
     {
       status: 'active',
       appId: 10,
@@ -73,7 +65,7 @@ test('cancels before replacement and waits for shutdown cleanup', async () => {
   const active = new Promise<void>((resolve) => {
     started = resolve
   })
-  const operation = coordinator.run('regenerate', 10, async ({ signal }) => {
+  const operation = coordinator.run('setup', 10, async ({ signal }) => {
     started()
     await new Promise<void>((resolve) => {
       signal.addEventListener('abort', () => resolve(), { once: true })

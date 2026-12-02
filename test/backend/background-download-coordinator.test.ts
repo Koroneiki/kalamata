@@ -64,9 +64,9 @@ test('shares a semantic job, runs queued downloads in order, and retries failure
       },
     })
     const third = coordinator.enqueue({
-      key: 'dependency:gse',
+      key: 'dependency:7zip',
       kind: 'dependency',
-      title: 'GSE',
+      title: '7-Zip',
       run: async () => {
         order.push('third')
         return 'installed'

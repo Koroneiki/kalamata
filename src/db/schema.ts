@@ -110,8 +110,6 @@ export const coldClientInstallations = sqliteTable(
     launchArguments: text('launch_arguments').notNull(),
     launchArgumentSource: text('launch_argument_source'),
     gbeAssetId: integer('gbe_asset_id').notNull(),
-    gseAssetId: integer('gse_asset_id').notNull(),
-    generatedDepotFingerprint: text('generated_depot_fingerprint').notNull(),
     managedCoreFiles: text('managed_core_files').notNull(),
     configuredAt: integer('configured_at').notNull(),
   },
@@ -140,14 +138,6 @@ export const coldClientInstallations = sqliteTable(
     check(
       'cold_client_installations_gbe_asset_id_valid',
       sql`${table.gbeAssetId} > 0`,
-    ),
-    check(
-      'cold_client_installations_gse_asset_id_valid',
-      sql`${table.gseAssetId} > 0`,
-    ),
-    check(
-      'cold_client_installations_depot_fingerprint_valid',
-      sql`length(${table.generatedDepotFingerprint}) = 64 AND ${table.generatedDepotFingerprint} NOT GLOB '*[^0-9a-f]*'`,
     ),
     check(
       'cold_client_installations_managed_core_files_valid',

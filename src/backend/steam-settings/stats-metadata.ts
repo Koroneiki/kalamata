@@ -135,7 +135,7 @@ export async function loadStatsSettings(
     type: stat.type,
   }))
   return {
-    // Match the Windows GSE writer's property order and line endings.
+    // Keep Windows line endings for game-local stats files.
     json: JSON.stringify(entries, null, 2).replaceAll('\n', '\r\n'),
     achievements: stats.achievements,
     warnings,

@@ -70,12 +70,7 @@ export class ColdClientOperationCoordinator {
     const active: ActiveOperation = {
       appId,
       kind,
-      phase:
-        kind === 'update-core'
-          ? 'building'
-          : kind === 'remove'
-            ? 'removing'
-            : 'waiting-for-generator',
+      phase: kind === 'remove' ? 'removing' : 'building',
       cancellable: true,
       abortController,
       promise: Promise.resolve(),

@@ -5,6 +5,7 @@ import Electrobun, {
   Utils,
 } from 'electrobun/main'
 import { join } from 'node:path'
+import { lstat, realpath } from 'node:fs/promises'
 
 import { SteamService } from '../backend/index.ts'
 import {
@@ -18,14 +19,13 @@ import { SteamDbHistoryImporter } from './steamdb-history-import.ts'
 import {
   ColdClientDependencyService,
   automaticCheckIntervalMs,
-  resolveGbeSettingsExamples,
 } from '../backend/cold-client/dependency-service.ts'
+import { gbeSettingsExamplesPath } from '../backend/cold-client/dependency-schema.ts'
 import { readSteamSettingsDefaults } from '../backend/steam-settings/default-output.ts'
 import { ColdClientMutationMutex } from '../backend/cold-client/mutation-mutex.ts'
 import { ColdClientOperationCoordinator } from '../backend/cold-client/operation-coordinator.ts'
 import { ColdClientJobQueue } from '../backend/cold-client/job-queue.ts'
 import { ColdClientGameInspector } from '../backend/cold-client/game-inspector.ts'
-import { ColdClientGenerator } from '../backend/cold-client/generator.ts'
 import { ColdClientInterfaceGenerator } from '../backend/cold-client/interface-generator.ts'
 import { ColdClientReplacementService } from '../backend/cold-client/replacement.ts'
 import { ColdClientService } from '../backend/cold-client/service.ts'
@@ -41,7 +41,10 @@ import {
   hasRepairFallback,
   recoverApplicationTransaction,
 } from '../backend/depot/install/transaction/recovery.ts'
-import { isOutputLockBusyError } from '../backend/depot/install/output-lock.ts'
+import {
+  acquireOutputLock,
+  isOutputLockBusyError,
+} from '../backend/depot/install/output-lock.ts'
 import { openKalamataDatabase } from '../db/index.ts'
 import type { AppRpc, AppSettings, DepotPlatform } from '../types/rpc.ts'
 import { validatedRpcHandlers } from '../types/rpc-schemas.ts'
@@ -178,7 +181,6 @@ const coldClientInspector = new ColdClientGameInspector(
   steam,
   coldClientDependencies,
 )
-const coldClientGenerator = new ColdClientGenerator(coldClientDependencies)
 const coldClientInterfaceGenerator = new ColdClientInterfaceGenerator()
 const coldClientReplacement = new ColdClientReplacementService(database, {
   reportCleanupError: (error) =>
@@ -191,7 +193,6 @@ const coldClient = new ColdClientService(
   database,
   coldClientDependencies,
   coldClientInspector,
-  coldClientGenerator,
   coldClientInterfaceGenerator,
   coldClientOperations,
   coldClientReplacement,
@@ -205,6 +206,72 @@ const coldClient = new ColdClientService(
 )
 let coldClientDependenciesReady = false
 let queue: DownloadQueueCoordinator
+const steamSettingsGenerations = new Map<
+  number,
+  ReturnType<typeof steam.generateSettings>
+>()
+
+async function generateGameSteamSettings(appId: number) {
+  if (process.platform !== 'win32') {
+    throw new Error(
+      'Steam settings generation for installed games is available only on Windows',
+    )
+  }
+  const installPath = database.getLibraryEntry(appId)?.installPath
+  if (!installPath || database.getInstalls(appId).length === 0)
+    throw new Error('Steam settings generation requires an installed game')
+
+  // Read the templates before taking the game lock; ColdClient takes the locks in this order.
+  const defaults = await coldClientMutex.runExclusive(async () => {
+    const active = coldClientDependencies.activeArtifact('gbe')
+    if (!active)
+      throw new Error(
+        'Download GBE Fork in Settings → ColdClient dependencies first',
+      )
+    const { directory } = await coldClientDependencies.validateArtifactSnapshot(
+      'gbe',
+      active.assetId,
+    )
+    return readSteamSettingsDefaults(join(directory, gbeSettingsExamplesPath))
+  })
+  const installRoot = await realpath(installPath)
+  const release = await acquireOutputLock(installRoot, database.dataRoot)
+  try {
+    const installedDepotIds = database
+      .getInstalls(appId)
+      .map(({ depotId }) => depotId)
+    if (
+      database.getLibraryEntry(appId)?.installPath !== installPath ||
+      !installedDepotIds.length
+    )
+      throw new Error(
+        'The game installation changed before Steam settings generation',
+      )
+    if (queue.isBusyForApp(appId))
+      throw new Error(
+        'Wait for the game operation to finish before generating Steam settings',
+      )
+    if (await coldClientReplacement.hasUnresolvedJournal(installRoot, appId))
+      throw new Error(
+        'Repair the interrupted ColdClient setup before generating Steam settings',
+      )
+
+    const output = join(installRoot, '_ColdClient')
+    const entry = await lstat(output, { throwIfNoEntry: false })
+    if (entry && !entry.isDirectory())
+      throw new Error('The _ColdClient directory is unsafe')
+    return await steam.generateSettings(
+      appId,
+      output,
+      database.dataRoot,
+      defaults,
+      getSignedInSteamStats,
+      installedDepotIds,
+    )
+  } finally {
+    await release()
+  }
+}
 // Recovery runs before BrowserWindow attaches the RPC transport.
 const systemPlatform: DepotPlatform =
   process.platform === 'darwin'
@@ -360,26 +427,17 @@ const rpc = BrowserView.defineRPC<AppRpc>({
       },
       async generateSteamSettings({ appId }) {
         if (shutdownStarted) throw new Error('Application is shutting down')
-        const directory = await chooseDirectory()
-        if (!directory) return null
-        // Snapshot the active release before it can be removed or replaced.
-        const defaults = await coldClientMutex.runExclusive(async () =>
-          readSteamSettingsDefaults(
-            await resolveGbeSettingsExamples(Utils.paths.userData),
-          ),
-        )
-        if (shutdownStarted) return null
-        const installedDepotIds = database
-          .getInstalls(appId)
-          .map(({ depotId }) => depotId)
-        return steam.generateSettings(
-          appId,
-          join(directory, String(appId)),
-          database.dataRoot,
-          defaults,
-          getSignedInSteamStats,
-          installedDepotIds,
-        )
+        if (steamSettingsGenerations.has(appId))
+          throw new Error(
+            'Steam settings generation is already running for this game',
+          )
+        const generation = generateGameSteamSettings(appId)
+        steamSettingsGenerations.set(appId, generation)
+        try {
+          return await generation
+        } finally {
+          steamSettingsGenerations.delete(appId)
+        }
       },
       getColdClientDependencies() {
         return coldClientDependencies.getStatus()
@@ -411,15 +469,8 @@ const rpc = BrowserView.defineRPC<AppRpc>({
       removeColdClientDependency({ dependencyId }) {
         return coldClientDependencies.removeDependency(dependencyId)
       },
-      async openColdClientLoginDirectory() {
-        const directory = (await coldClientDependencies.getStatus())
-          .loginDirectory
-        if (!directory || !Utils.openPath(directory)) {
-          throw new Error('The GSE Tools login folder could not be opened')
-        }
-      },
-      inspectColdClientSetup({ appId, mode }) {
-        return coldClient.inspectSetup(appId, mode)
+      inspectColdClientSetup({ appId }) {
+        return coldClient.inspectSetup(appId)
       },
       getColdClientStatus({ appId }) {
         return coldClient.getStatus(appId)
@@ -427,11 +478,6 @@ const rpc = BrowserView.defineRPC<AppRpc>({
       configureColdClient(request) {
         return coldClientJobs.enqueue('setup', request.appId, () =>
           coldClient.configure(request),
-        )
-      },
-      regenerateColdClientConfiguration(request) {
-        return coldClientJobs.enqueue('regenerate', request.appId, () =>
-          coldClient.regenerate(request),
         )
       },
       updateColdClientCore({ appId }) {
@@ -458,7 +504,8 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         if (
           (coldClientOperation.status === 'active' &&
             coldClientOperation.appId === appId) ||
-          coldClientJobs.hasPendingForApp(appId)
+          coldClientJobs.hasPendingForApp(appId) ||
+          steamSettingsGenerations.has(appId)
         ) {
           throw new Error(
             'Wait for the job to finish before removing this game',
@@ -558,6 +605,7 @@ function assertApplicationUpdateCanRestart() {
   if (
     queue.getOperationState().status === 'active' ||
     coldClientOperations.getSnapshot().status === 'active' ||
+    steamSettingsGenerations.size > 0 ||
     backgroundDownloads
       .snapshot()
       .jobs.some(
@@ -588,6 +636,7 @@ function shutdownApplicationServices(): Promise<void> {
         steam.shutdownManifestAcquisitions(),
         steam.shutdownDepotKeyAcquisitions(),
         steamStatsAccount.shutdown(),
+        Promise.allSettled(steamSettingsGenerations.values()),
       ])
       const failures = results
         .filter((result) => result.status === 'rejected')

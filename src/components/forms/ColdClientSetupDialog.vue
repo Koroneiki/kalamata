@@ -2,11 +2,7 @@
 import { useMutation } from '@pinia/colada'
 import { computed, ref, watch } from 'vue'
 
-import {
-  configureColdClient,
-  inspectColdClientSetup,
-  regenerateColdClientConfiguration,
-} from '@/api/cold-client'
+import { configureColdClient, inspectColdClientSetup } from '@/api/cold-client'
 import ColdClientArchitectureSelect from '@/components/forms/ColdClientArchitectureSelect.vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,11 +16,8 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import { appToast } from '@/lib/toast'
 import type {
   ColdClientSetupDraft,
-  ColdClientSetupMode,
-  ColdClientSetupRequest,
   ColdClientSetupWarning,
 } from '@/types/cold-client'
 
@@ -33,7 +26,6 @@ const props = defineProps<{
   appId: number
   appName: string
   installPath: string
-  mode: ColdClientSetupMode
 }>()
 
 const emit = defineEmits<{
@@ -50,12 +42,8 @@ const selectedLaunchSource = ref('')
 const launchArguments = ref('')
 let requestSequence = 0
 const configureMutation = useMutation({
-  mutation: (request: ColdClientSetupRequest) =>
-    props.mode === 'regenerate'
-      ? regenerateColdClientConfiguration(request)
-      : configureColdClient(request),
+  mutation: configureColdClient,
 })
-const regenerating = computed(() => props.mode === 'regenerate')
 
 const targetPath = computed(
   () => `${props.installPath.replace(/[\\/]+$/u, '')}\\_ColdClient`,
@@ -126,11 +114,11 @@ const warningText = {
   'launch-executable-mismatch':
     'The Steam launch entry supplying these arguments targets a different executable.',
   'existing-cold-client-will-be-replaced':
-    'The existing _ColdClient directory and all of its contents will be removed only after the replacement validates.',
+    'Setup replaces the ColdClient files and preserves the game’s Steam settings.',
 } satisfies Record<ColdClientSetupWarning, string>
 
 watch(
-  () => [props.open, props.mode, props.appId] as const,
+  () => [props.open, props.appId] as const,
   ([open]) => {
     const request = ++requestSequence
     if (!open) {
@@ -140,7 +128,7 @@ watch(
     }
     loading.value = true
     error.value = ''
-    void inspectColdClientSetup(props.appId, props.mode)
+    void inspectColdClientSetup(props.appId)
       .then((result) => {
         if (request !== requestSequence) return
         draft.value = result
@@ -172,18 +160,11 @@ function confirmSetup() {
     launchArguments: launchArguments.value,
     launchArgumentSource: selectedLaunchSource.value || null,
     gbeAssetId: draft.value.gbe.assetId,
-    gseAssetId: draft.value.gse.assetId,
   })
   emit('update:open', false)
-  void operation
-    .then(({ warnings }) => {
-      if (warnings.includes('achievement-images-incomplete')) {
-        appToast.warning('Some achievement images could not be generated.')
-      }
-    })
-    .catch((reason) =>
-      emit('error', reason instanceof Error ? reason.message : String(reason)),
-    )
+  void operation.catch((reason) =>
+    emit('error', reason instanceof Error ? reason.message : String(reason)),
+  )
 }
 
 function selectLaunchSource(event: Event) {
@@ -200,14 +181,10 @@ function selectLaunchSource(event: Event) {
     <DialogContent class="max-h-[90vh] overflow-y-auto sm:max-w-xl">
       <DialogHeader>
         <DialogTitle class="text-primary">
-          {{ regenerating ? appName : `Set up ${appName}` }}
+          Set up ColdClient for {{ appName }}
         </DialogTitle>
         <DialogDescription>
-          {{
-            regenerating
-              ? 'Regenerate ColdClient Configuration.'
-              : 'Review detected files and launch settings.'
-          }}
+          Review detected files and launch settings.
         </DialogDescription>
       </DialogHeader>
 
@@ -306,11 +283,7 @@ function selectLaunchSource(event: Event) {
         </div>
 
         <div class="border-border space-y-2 border-t pt-4 text-sm">
-          <p>GBE {{ draft.gbe.tag }} · GSE Tools {{ draft.gse.tag }}</p>
-          <p v-if="regenerating">
-            Replaces <code>steam_settings</code>, including user edits. Other
-            files are preserved.
-          </p>
+          <p>GBE {{ draft.gbe.tag }}</p>
         </div>
       </div>
 
@@ -322,15 +295,7 @@ function selectLaunchSource(event: Event) {
           :disabled="!canReview || configureMutation.isLoading.value"
           @click="confirmSetup"
         >
-          {{
-            configureMutation.isLoading.value
-              ? regenerating
-                ? 'Regenerating...'
-                : 'Setting up...'
-              : regenerating
-                ? 'Regenerate'
-                : 'Set up'
-          }}
+          {{ configureMutation.isLoading.value ? 'Setting up…' : 'Set up' }}
         </Button>
       </DialogFooter>
     </DialogContent>

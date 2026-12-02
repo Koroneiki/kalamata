@@ -212,7 +212,7 @@ async function buildDlcLabels(
 }
 
 function dlcLabel(name: string) {
-  // Keep the value on one line and match the GSE preset's quote handling.
+  // Keep each DLC name on one INI line.
   const line = name.replace(/[\r\n\0]+/gu, ' ').trim()
   return line.includes('"') ? `'${line.replaceAll('"', '')}'` : line
 }

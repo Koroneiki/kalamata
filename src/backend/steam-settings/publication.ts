@@ -14,6 +14,23 @@ import { acquireFileLock } from '../shared/file-lock.ts'
 
 const stageOwner = 'Kalamata steam_settings publication v1\n'
 
+function publicationPaths(parent: string) {
+  const stage = join(parent, '.steam_settings.stage')
+  return {
+    destination: join(parent, 'steam_settings'),
+    stage,
+    owner: `${stage}.owner`,
+    next: join(stage, 'next'),
+    previous: join(stage, 'previous'),
+  }
+}
+
+// Hold the game install-path lock when recovering before a ColdClient change.
+export async function recoverSteamSettingsPublication(parent: string) {
+  const { stage, owner, destination, next, previous } = publicationPaths(parent)
+  await recoverOwnedStage(stage, owner, destination, next, previous)
+}
+
 export async function publishSteamSettings<T>(
   outputParent: string,
   dataRoot: string,
@@ -21,9 +38,7 @@ export async function publishSteamSettings<T>(
 ) {
   const parent = resolve(outputParent)
   await mkdir(parent, { recursive: true })
-  const destination = join(parent, 'steam_settings')
-  const stage = join(parent, '.steam_settings.stage')
-  const owner = `${stage}.owner`
+  const { stage, owner, destination, next, previous } = publicationPaths(parent)
   // Resolve aliases before keying the app-data lock; the stage stays on the output volume.
   const stateDirectory = installStateDirectory(dataRoot, await realpath(parent))
   await mkdir(stateDirectory, { recursive: true })
@@ -39,8 +54,6 @@ export async function publishSteamSettings<T>(
       new Error(`Another generator is using ${destination}`, { cause }),
   )
   try {
-    const next = join(stage, 'next')
-    const previous = join(stage, 'previous')
     await recoverOwnedStage(stage, owner, destination, next, previous)
     // Claim the stage before creating it and keep the marker until cleanup finishes.
     await writeFile(owner, stageOwner, { flag: 'wx' })

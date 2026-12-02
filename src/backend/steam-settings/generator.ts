@@ -12,7 +12,6 @@ import { steamIdSchema } from '../../types/schemas.ts'
 import { type Fetcher, networkFetch } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
 import type { SteamSession } from '../steam/steam-session.ts'
-import { parseSteamIds } from '../steam/steam-ids.ts'
 import {
   type AchievementFiles,
   achievementImagesPath,
@@ -54,7 +53,7 @@ interface SteamSettingsOptions {
   session: Pick<SteamSession, 'getClient'>
   fetcher?: Fetcher
   readStatsSchema?: StatsSchemaSource
-  installedDepotIds?: readonly number[]
+  installedDepotIds: readonly number[]
 }
 
 export async function generateSteamSettings(
@@ -139,23 +138,15 @@ async function generateStagedSettings(
 
 function appMetadataFiles(
   metadata: ReturnType<typeof parseAppMetadata>,
-  installedDepotIds: readonly number[] | undefined,
+  installedDepotIds: readonly number[],
 ) {
-  // GBE reports this list as installed. Fall back to the base app's published
-  // depots only when the installed depots and their mount order are unknown.
-  const depots = installedDepotIds?.length
-    ? installedDepotIds
-    : [
-        ...new Set(
-          parseSteamIds(Object.keys(metadata.depots).map((id) => id.trim())),
-        ),
-      ].sort((left, right) => left - right)
   const languages = supportedLanguages(metadata)
   const appBranches = branches(metadata)
   const files = new Map<string, string>()
   if (languages.length)
     files.set('supported_languages.txt', linesFile(languages))
-  if (depots.length) files.set('depots.txt', linesFile(depots))
+  // GBE reports these depots as installed in this order.
+  files.set('depots.txt', linesFile(installedDepotIds))
   if (appBranches.length)
     files.set('branches.json', `${JSON.stringify(appBranches, null, 2)}\n`)
   return {
@@ -383,9 +374,19 @@ async function existingSettingsForApp(existing: string, appId: number) {
     (await readFile(appIdPath, 'utf8')).trim() === String(appId)
   )
     return existing
-  if (!appIdFile && !(await readdir(existing)).length) return
+  if (!appIdFile) {
+    const files = await readdir(existing)
+    if (files.length === 0) return
+    // ColdClient can generate its interface list before any Steam settings exist.
+    if (
+      files.length === 1 &&
+      files[0]?.toLowerCase() === 'steam_interfaces.txt' &&
+      (await lstat(join(existing, files[0]))).isFile()
+    )
+      return existing
+  }
   throw new Error(
-    `Cannot verify ${existing} belongs to AppID ${appId}. Choose a different output folder.`,
+    `Cannot verify ${existing} belongs to AppID ${appId}. Existing files were left untouched.`,
   )
 }
 
@@ -399,7 +400,6 @@ async function preserveUnreplacedFiles(
   const regenerated = new Set([
     ...files.keys(),
     'branches.json',
-    'depots.txt',
     'supported_languages.txt',
     ...replacedAchievements,
   ])

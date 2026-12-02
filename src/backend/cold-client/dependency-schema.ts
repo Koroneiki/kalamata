@@ -68,7 +68,6 @@ export const dependencyMetadataSchema = z
       .object({
         '7zip': positiveSafeIntegerSchema.nullable(),
         gbe: positiveSafeIntegerSchema.nullable(),
-        gse: positiveSafeIntegerSchema.nullable(),
       })
       .strict(),
     artifacts: z.array(artifactDescriptorSchema),
@@ -117,7 +116,7 @@ export type DependencyMetadata = z.infer<typeof dependencyMetadataSchema>
 
 export const emptyDependencyMetadata = (): DependencyMetadata => ({
   version: 1,
-  active: { '7zip': null, gbe: null, gse: null },
+  active: { '7zip': null, gbe: null },
   artifacts: [],
   lastCheckedAt: null,
 })

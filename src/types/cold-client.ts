@@ -45,8 +45,6 @@ export const coldClientInstallationSchema = z
     launchArguments: z.string(),
     launchArgumentSource: z.string().min(1).nullable(),
     gbeAssetId: z.number().int().positive().safe(),
-    gseAssetId: z.number().int().positive().safe(),
-    generatedDepotFingerprint: z.string().regex(/^[0-9a-f]{64}$/),
     managedCoreFiles: managedCoreFilesSchema,
     configuredAt: z.number().int().nonnegative().safe(),
   })
@@ -76,7 +74,6 @@ export const coldClientSetupRequestSchema = z
     }),
     launchArgumentSource: z.string().regex(/^\d+$/u).nullable(),
     gbeAssetId: z.number().int().positive().safe(),
-    gseAssetId: z.number().int().positive().safe(),
   })
   .strict()
   .superRefine((request, ctx) => {
@@ -103,11 +100,6 @@ export type ColdClientSetupRequest = z.infer<
   typeof coldClientSetupRequestSchema
 >
 
-export const coldClientSetupModes = ['setup', 'regenerate'] as const
-export type ColdClientSetupMode = (typeof coldClientSetupModes)[number]
-
-export type ColdClientRecommendationReason = 'depots-changed' | 'gse-updated'
-
 export type ColdClientStatus =
   | {
       status: 'unsupported'
@@ -117,27 +109,13 @@ export type ColdClientStatus =
   | {
       status: 'configured'
       coreUpdateAvailable: boolean
-      recommendationReasons: ColdClientRecommendationReason[]
       installedGbeTag: string | null
       availableGbeTag: string | null
-      installedGseTag: string | null
-      availableGseTag: string | null
       lastConfiguredAt: number
     }
   | { status: 'invalid'; message: string }
 
-export const coldClientConfigurationWarnings = [
-  'achievement-images-incomplete',
-] as const
-export type ColdClientConfigurationWarning =
-  (typeof coldClientConfigurationWarnings)[number]
-
-export interface ColdClientConfigurationResult {
-  status: ColdClientStatus
-  warnings: ColdClientConfigurationWarning[]
-}
-
-export const coldClientDependencyIds = ['7zip', 'gbe', 'gse'] as const
+export const coldClientDependencyIds = ['7zip', 'gbe'] as const
 export type ColdClientDependencyId = (typeof coldClientDependencyIds)[number]
 export const coldClientDependencyIdSchema = z.enum(coldClientDependencyIds)
 export type ColdClientDependencyState =
@@ -160,8 +138,6 @@ export interface ColdClientDependencyStatus {
   supported: boolean
   dependencies: ColdClientDependencyItemStatus[]
   lastCheckedAt: number | null
-  loginFileExists: boolean
-  loginDirectory: string | null
 }
 
 export const coldClientLoaderArchitectureSchema = z.enum(['x86', 'x64'])
@@ -224,19 +200,16 @@ export interface ColdClientSetupDraft {
   warnings: ColdClientSetupWarning[]
   existingColdClient: boolean
   gbe: ColdClientSetupDependency
-  gse: ColdClientSetupDependency
 }
 
 export const coldClientOperationKinds = [
   'setup',
-  'regenerate',
   'update-core',
   'remove',
 ] as const
 export type ColdClientOperationKind = (typeof coldClientOperationKinds)[number]
 
 export const coldClientOperationPhases = [
-  'waiting-for-generator',
   'building',
   'replacing',
   'validating',
