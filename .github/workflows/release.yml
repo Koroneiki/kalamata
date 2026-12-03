@@ -53,7 +53,7 @@ jobs:
         run: bun run type-check
 
       - name: Test
-        run: bun test --path-ignore-patterns="**/decompress-pool.test.ts"
+        run: bun test
 
   build:
     name: Build ${{ matrix.platform }}
@@ -83,11 +83,7 @@ jobs:
 
       - name: Test Windows runtime
         if: matrix.platform == 'windows-x64'
-        run: bun test --path-ignore-patterns="**/decompress-pool.test.ts"
-
-      - name: Test Windows decompression
-        if: matrix.platform == 'windows-x64'
-        run: bun test ./test/decompress-pool.test.ts
+        run: bun test
 
       - name: Build release
         run: bun run build
