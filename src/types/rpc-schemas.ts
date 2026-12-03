@@ -494,6 +494,7 @@ const rpcRequestSchemas = {
   refreshBuildHistory: idRequestSchema,
   importBuildHistory: idRequestSchema,
   importBuildHistoryFromSteamDb: idRequestSchema,
+  searchApps: strict({ term: z.string().trim().min(1) }),
   getAppSummary: idRequestSchema,
   getAppDetails: idRequestSchema,
   getAppDetailsBatch: strict({
@@ -594,6 +595,13 @@ export const rpcResponseSchemas = {
   refreshBuildHistory: buildHistorySchema,
   importBuildHistory: buildHistorySchema.nullable(),
   importBuildHistoryFromSteamDb: buildHistorySchema.nullable(),
+  searchApps: z.array(
+    strict({
+      appId: steamIdSchema,
+      name: z.string().min(1),
+      thumbnailUrl: z.url({ protocol: /^https$/u }).nullable(),
+    }),
+  ),
   getAppSummary: appSummarySchema,
   getAppDetails: appDetailsSchema,
   getAppDetailsBatch: z.array(appDetailsSchema),

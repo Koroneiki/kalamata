@@ -1,7 +1,7 @@
 # Kalamata
 
 Kalamata is a desktop app for downloading and managing Steam game files on
-macOS and Windows. Look up a game by its Steam App ID, choose the depots
+macOS and Windows. Look up a game by name or Steam App ID, choose the depots
 (file packages) you want, and install them to a folder of your choice.
 
 ## Features

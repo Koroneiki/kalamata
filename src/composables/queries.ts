@@ -6,6 +6,7 @@ import {
   checkAvailableUpdates,
   getAppDetails,
   getAppSummary,
+  searchApps,
 } from '@/api/apps'
 import { getLibrary } from '@/api/library'
 import { checkApplicationUpdate } from '@/api/application-update'
@@ -102,6 +103,22 @@ const coldClientStatusQuery = defineQueryOptions((appId: number) => ({
   key: coldClientQueryKeys.status(appId),
   query: () => getColdClientStatus(appId),
 }))
+
+export function useAppSearchQuery(
+  term: MaybeRefOrGetter<string>,
+  enabled: MaybeRefOrGetter<boolean>,
+) {
+  return useQuery(() => {
+    const searchTerm = toValue(term)
+    return {
+      key: ['app-search', searchTerm],
+      query: () => searchApps(searchTerm),
+      enabled: toValue(enabled),
+      // Unlike app details, search terms don't need a session-long cache.
+      gcTime: 0,
+    }
+  })
+}
 
 export function useAppSummaryQuery(appId: MaybeRefOrGetter<number>) {
   return useQuery(() => appSummaryQuery(toValue(appId)))

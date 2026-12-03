@@ -8,6 +8,7 @@ import Electrobun, {
 import { SteamService } from '../backend/index.ts'
 import { AppService } from '../backend/apps/app-service.ts'
 import { BuildHistoryService } from '../backend/apps/build-history/service.ts'
+import { searchStoreApps } from '../backend/steam/store-search.ts'
 import { readBuildHistorySelection } from './import-build-history.ts'
 import { SteamDbHistoryImporter } from './steamdb-history-import.ts'
 import {
@@ -244,6 +245,9 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         return html === null || shutdownStarted
           ? null
           : buildHistory.importHtml(appId, html)
+      },
+      searchApps({ term }) {
+        return searchStoreApps(term)
       },
       async getAppSummary({ appId }) {
         return appService.getAppSummary(appId)

@@ -1,5 +1,9 @@
 import { request } from '@/api/transport'
 
+export function searchApps(term: string) {
+  return request('searchApps', { term })
+}
+
 export function getAppSummary(appId: number) {
   return request('getAppSummary', { appId })
 }
