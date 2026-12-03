@@ -1,86 +1,76 @@
-import { copyFile, lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 
-interface InterfaceProcessRunner {
-  (
-    executable: string,
-    steamApiPath: string,
-    workingDirectory: string,
-    signal: AbortSignal,
-  ): Promise<{ exitCode: number; stderr: string }>
-}
+// Keep the VS26 generator's order: GBE uses the last matching line for
+// interface families with multiple versions or aliases.
+const legacyController = 'STEAMCONTROLLER_INTERFACE_VERSION'
+const interfacePrefixes = [
+  'STEAMAPPS_INTERFACE_VERSION',
+  'SteamApps',
+  'STEAMAPPLIST_INTERFACE_VERSION',
+  'STEAMAPPTICKET_INTERFACE_VERSION',
+  'SteamClient',
+  legacyController,
+  'SteamController',
+  'SteamFriends',
+  'SteamGameServerStats',
+  'SteamGameCoordinator',
+  'SteamGameServer',
+  'STEAMHTMLSURFACE_INTERFACE_VERSION_',
+  'STEAMHTTP_INTERFACE_VERSION',
+  'SteamInput',
+  'STEAMINVENTORY_INTERFACE_V',
+  'SteamMatchMakingServers',
+  'SteamMatchMaking',
+  'SteamMatchGameSearch',
+  'SteamParties',
+  'STEAMMUSIC_INTERFACE_VERSION',
+  'STEAMMUSICREMOTE_INTERFACE_VERSION',
+  'SteamNetworkingMessages',
+  'SteamNetworkingSockets',
+  'SteamNetworkingUtils',
+  'SteamNetworking',
+  'STEAMPARENTALSETTINGS_INTERFACE_VERSION',
+  'STEAMREMOTEPLAY_INTERFACE_VERSION',
+  'STEAMREMOTESTORAGE_INTERFACE_VERSION',
+  'STEAMSCREENSHOTS_INTERFACE_VERSION',
+  'STEAMTIMELINE_INTERFACE_V',
+  'STEAMUGC_INTERFACE_VERSION',
+  'SteamUser',
+  'STEAMUSERSTATS_INTERFACE_VERSION',
+  'SteamUtils',
+  'STEAMVIDEO_INTERFACE_V',
+  'STEAMUNIFIEDMESSAGES_INTERFACE_VERSION',
+  'SteamMasterServerUpdater',
+]
+const interfacePatterns = interfacePrefixes.map(
+  (prefix) =>
+    new RegExp(prefix === legacyController ? prefix : `${prefix}\\d+`, 'gu'),
+)
 
-export class ColdClientInterfaceGenerator {
-  constructor(
-    private readonly runProcess: InterfaceProcessRunner = defaultRunProcess,
-  ) {}
-
-  async generate(
-    executable: string,
-    steamApiPath: string,
-    temporaryRoot: string,
-    destination: string,
-    signal: AbortSignal,
-  ): Promise<void> {
-    await mkdir(temporaryRoot, { recursive: true })
-    const workingDirectory = await mkdtemp(join(temporaryRoot, 'interfaces-'))
-    try {
-      signal.throwIfAborted()
-      // The Windows GBE tool can crash when its DLL argument contains non-ASCII
-      // characters. Keep the argument ASCII even when the working path isn't.
-      const inputName = 'input.dll'
-      await copyFile(steamApiPath, join(workingDirectory, inputName))
-      signal.throwIfAborted()
-      const { exitCode, stderr } = await this.runProcess(
-        executable,
-        inputName,
-        workingDirectory,
-        signal,
-      )
-      signal.throwIfAborted()
-      if (exitCode !== 0) {
-        const detail = stderr.trim() || `exit code ${exitCode}`
-        throw new Error(`Could not generate Steam interfaces: ${detail}`)
-      }
-      const output = join(workingDirectory, 'steam_interfaces.txt')
-      const metadata = await lstat(output, { throwIfNoEntry: false })
-      if (!metadata?.isFile() || metadata.size === 0) {
-        throw new Error(
-          'Interface generator did not create steam_interfaces.txt',
-        )
-      }
-      await mkdir(dirname(destination), { recursive: true })
-      await rename(output, destination)
-    } finally {
-      await rm(workingDirectory, { recursive: true, force: true })
-    }
-  }
-}
-
-async function defaultRunProcess(
-  executable: string,
+export async function generateSteamInterfaces(
   steamApiPath: string,
-  workingDirectory: string,
+  destination: string,
   signal: AbortSignal,
-): ReturnType<InterfaceProcessRunner> {
-  signal.throwIfAborted()
-  const subprocess = Bun.spawn([executable, steamApiPath], {
-    cwd: workingDirectory,
-    stdin: 'ignore',
-    stdout: 'ignore',
-    stderr: 'pipe',
-    windowsHide: true,
+): Promise<void> {
+  const dll = await readFile(steamApiPath, { encoding: 'latin1', signal })
+  const interfaces = interfacePatterns.flatMap((pattern) => {
+    const versions = Array.from(dll.matchAll(pattern), (match) => match[0])
+    // Modern Steam API DLLs can contain other versions alongside the
+    // SteamClient017 string returned by the legacy SteamClient() export.
+    return versions.includes('SteamClient017')
+      ? versions.filter((version) => version === 'SteamClient017')
+      : versions
   })
-  const abort = () => subprocess.kill()
-  signal.addEventListener('abort', abort, { once: true })
-  try {
-    const [exitCode, stderr] = await Promise.all([
-      subprocess.exited,
-      new Response(subprocess.stderr).text(),
-    ])
-    signal.throwIfAborted()
-    return { exitCode, stderr }
-  } finally {
-    signal.removeEventListener('abort', abort)
+  if (!interfaces.length) {
+    throw new Error(
+      'Could not generate Steam interfaces: no interfaces were found',
+    )
   }
+  signal.throwIfAborted()
+  await mkdir(dirname(destination), { recursive: true })
+  await writeFile(destination, `${interfaces.join('\r\n')}\r\n`, {
+    flag: 'wx',
+    signal,
+  })
 }

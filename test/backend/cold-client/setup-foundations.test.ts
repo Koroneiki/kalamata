@@ -1,14 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { updateColdClientLoaderIni } from '../../../src/backend/cold-client/ini.ts'
-import { ColdClientInterfaceGenerator } from '../../../src/backend/cold-client/interface-generator.ts'
 import {
   assertCoreUpdateOwnership,
-  assertRequiredManagedCoreFiles,
   assertSafeRelativeFile,
-  collectManagedCoreFiles,
 } from '../../../src/backend/cold-client/managed-inventory.ts'
 import { removeTemporaryDirectory } from '../../helpers/filesystem.ts'
 
@@ -86,50 +83,6 @@ describe('ColdClient loader INI', () => {
 })
 
 describe('managed core inventory', () => {
-  test('records regular core files but excludes settings and loader INI', async () => {
-    root = await mkdtemp(join(tmpdir(), 'kalamata-coldclient-core-'))
-    await writeCoreFixture(root)
-
-    const files = await collectManagedCoreFiles(root)
-
-    expect(files).toEqual([
-      'GameOverlayRenderer.dll',
-      'GameOverlayRenderer64.dll',
-      'extra_dlls/steamclient_extra_x64.dll',
-      'extra_dlls/steamclient_extra_x86.dll',
-      'steamclient.dll',
-      'steamclient64.dll',
-      'steamclient_loader_x64.exe',
-    ])
-    expect(() => assertRequiredManagedCoreFiles(files, 'x64')).not.toThrow()
-  })
-
-  test('rejects links and the unused loader', async () => {
-    root = await mkdtemp(join(tmpdir(), 'kalamata-coldclient-core-'))
-    await writeCoreFixture(root)
-    await symlink(
-      join(root, 'steamclient.dll'),
-      join(root, 'extra_dlls', 'linked.dll'),
-    )
-    await expect(collectManagedCoreFiles(root)).rejects.toThrow('link')
-
-    expect(() =>
-      assertRequiredManagedCoreFiles(
-        [
-          'steamclient.dll',
-          'steamclient64.dll',
-          'steamclient_loader_x64.exe',
-          'steamclient_loader_x86.exe',
-          'GameOverlayRenderer.dll',
-          'GameOverlayRenderer64.dll',
-          'extra_dlls/steamclient_extra_x86.dll',
-          'extra_dlls/steamclient_extra_x64.dll',
-        ],
-        'x64',
-      ),
-    ).toThrow('unused loader')
-  })
-
   test('rejects custom target collisions and changed managed path types', async () => {
     root = await mkdtemp(join(tmpdir(), 'kalamata-coldclient-core-'))
     await mkdir(join(root, 'extra_dlls'), { recursive: true })
@@ -180,60 +133,3 @@ describe('managed core inventory', () => {
     await removeTemporaryDirectory(external)
   })
 })
-
-test('generates interfaces for a DLL in a non-ASCII game path', async () => {
-  root = await mkdtemp(join(tmpdir(), 'kalamata-coldclient-interfaces-'))
-  const game = join(root, 'Volvy’s Adventure')
-  await mkdir(game)
-  const steamApi = join(game, 'steam_api.dll')
-  await writeFile(steamApi, 'SteamClient020')
-  const destination = join(root, 'steam_settings', 'steam_interfaces.txt')
-  const generator = new ColdClientInterfaceGenerator(
-    async (_executable, steamApiPath, workingDirectory) => {
-      // Emulate the native tool's ASCII argument requirement.
-      if (isAbsolute(steamApiPath) || !/^[\x20-\x7e]+$/u.test(steamApiPath))
-        return { exitCode: 1, stderr: 'Error opening file' }
-      await writeFile(
-        join(workingDirectory, 'steam_interfaces.txt'),
-        await readFile(join(workingDirectory, steamApiPath)),
-      )
-      return { exitCode: 0, stderr: '' }
-    },
-  )
-
-  await generator.generate(
-    'C:\\gbe\\generate_interfaces_x64.exe',
-    steamApi,
-    join(root, 'temporary'),
-    destination,
-    new AbortController().signal,
-  )
-
-  expect(await readFile(destination, 'utf8')).toBe('SteamClient020')
-  expect(await readFile(steamApi, 'utf8')).toBe('SteamClient020')
-})
-
-async function writeCoreFixture(directory: string): Promise<void> {
-  await mkdir(join(directory, 'extra_dlls'), { recursive: true })
-  await mkdir(join(directory, 'steam_settings'), { recursive: true })
-  await Promise.all([
-    writeFile(join(directory, 'ColdClientLoader.ini'), 'template'),
-    writeFile(join(directory, 'steamclient.dll'), 'x86'),
-    writeFile(join(directory, 'steamclient64.dll'), 'x64'),
-    writeFile(join(directory, 'steamclient_loader_x64.exe'), 'loader'),
-    writeFile(join(directory, 'GameOverlayRenderer.dll'), 'overlay x86'),
-    writeFile(join(directory, 'GameOverlayRenderer64.dll'), 'overlay'),
-    writeFile(
-      join(directory, 'extra_dlls', 'steamclient_extra_x86.dll'),
-      'extra x86',
-    ),
-    writeFile(
-      join(directory, 'extra_dlls', 'steamclient_extra_x64.dll'),
-      'extra',
-    ),
-    writeFile(
-      join(directory, 'steam_settings', 'configs.main.ini'),
-      'settings',
-    ),
-  ])
-}

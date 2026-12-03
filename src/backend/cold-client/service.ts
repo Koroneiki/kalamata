@@ -3,6 +3,7 @@ import { cp, lstat, mkdir, realpath, rm, rmdir } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
 import type {
   ColdClientInstallation,
+  ColdClientLoaderArchitecture,
   ColdClientOperationKind,
   ColdClientSetupDraft,
   ColdClientSetupRequest,
@@ -19,12 +20,15 @@ import {
   readColdClientLoaderIniValues,
   updateColdClientLoaderIni,
 } from './ini.ts'
+import { generateSteamInterfaces } from './interface-generator.ts'
 import {
-  assertRequiredManagedCoreFiles,
   assertCoreUpdateOwnership,
   assertSafeDirectory,
   assertSafeRelativeFile,
-  collectManagedCoreFiles,
+  gbeCoreDirectory,
+  gbeManagedCoreFiles,
+  loaderExecutables,
+  loaderIniFile,
 } from './managed-inventory.ts'
 import type { ColdClientOperationContext } from './operation-coordinator.ts'
 import { hasColdClientRecoveryJournal } from './replacement.ts'
@@ -50,25 +54,6 @@ interface ServiceDependencies {
 interface InspectorProvider {
   inspect(appId: number): Promise<ColdClientSetupDraft>
 }
-
-interface InterfaceGeneratorProvider {
-  generate(
-    executable: string,
-    steamApiPath: string,
-    temporaryRoot: string,
-    destination: string,
-    signal: AbortSignal,
-  ): Promise<void>
-}
-
-const gbeSharedCoreFiles = [
-  'steamclient.dll',
-  'steamclient64.dll',
-  'GameOverlayRenderer.dll',
-  'GameOverlayRenderer64.dll',
-  'extra_dlls/steamclient_extra_x86.dll',
-  'extra_dlls/steamclient_extra_x64.dll',
-] as const
 
 interface OperationProvider {
   run<Result>(
@@ -124,7 +109,6 @@ export class ColdClientService {
     private readonly database: ServiceDatabase,
     private readonly dependencies: ServiceDependencies,
     private readonly inspector: InspectorProvider,
-    private readonly interfaceGenerator: InterfaceGeneratorProvider,
     private readonly operations: OperationProvider,
     private readonly replacement: ReplacementProvider,
     options: ColdClientServiceOptions = {},
@@ -219,10 +203,6 @@ export class ColdClientService {
       if (!activeGbe || activeGbe.assetId === previous.gbeAssetId) {
         throw new Error('No ColdClient core update is available')
       }
-      const gbe = await this.dependencies.validateArtifactSnapshot(
-        'gbe',
-        activeGbe.assetId,
-      )
       const release = await this.#acquireLock(installRoot)
       let stagingDirectory: string | undefined
       try {
@@ -241,7 +221,7 @@ export class ColdClientService {
             'The active GBE dependency changed during core update',
           )
         }
-        await this.dependencies.validateArtifactSnapshot(
+        const gbe = await this.dependencies.validateArtifactSnapshot(
           'gbe',
           activeGbe.assetId,
         )
@@ -250,16 +230,11 @@ export class ColdClientService {
           installRoot,
           `.Kalamata-coldclient-core-staging-${randomUUID()}`,
         )
-        await copyGbeCore(
-          join(gbe.directory, 'release', 'steamclient_experimental'),
+        const managedCoreFiles = await stageGbeCore(
+          gbe.directory,
           stagingDirectory,
           previous.loaderArchitecture,
           false,
-        )
-        const managedCoreFiles = await collectManagedCoreFiles(stagingDirectory)
-        assertRequiredManagedCoreFiles(
-          managedCoreFiles,
-          previous.loaderArchitecture,
         )
         await assertCoreUpdateOwnership(
           join(installRoot, '_ColdClient'),
@@ -403,17 +378,11 @@ export class ColdClientService {
         installRoot,
         `.Kalamata-coldclient-staging-${randomUUID()}`,
       )
-      const source = join(gbe.directory, 'release', 'steamclient_experimental')
-      await copyGbeCore(
-        source,
+      const managedCoreFiles = await stageGbeCore(
+        gbe.directory,
         stagingDirectory,
         request.loaderArchitecture,
         true,
-      )
-      const managedCoreFiles = await collectManagedCoreFiles(stagingDirectory)
-      assertRequiredManagedCoreFiles(
-        managedCoreFiles,
-        request.loaderArchitecture,
       )
       await preserveUnmanagedFiles(
         join(installRoot, '_ColdClient'),
@@ -422,8 +391,7 @@ export class ColdClientService {
         managedCoreFiles,
         request,
       )
-      await this.writeLoaderConfiguration(
-        gbe.directory,
+      await writeLoaderConfiguration(
         installRoot,
         stagingDirectory,
         request,
@@ -461,42 +429,30 @@ export class ColdClientService {
       }
     }
   }
+}
 
-  private async writeLoaderConfiguration(
-    gbeDirectory: string,
-    installRoot: string,
-    stagingDirectory: string,
-    request: ColdClientSetupRequest,
-    signal: AbortSignal,
-  ): Promise<void> {
-    if (request.steamApiRelativePath) {
-      await assertSafeRelativeFile(installRoot, request.steamApiRelativePath)
-      const settings = join(stagingDirectory, 'steam_settings')
-      if (await lstatOrNull(settings))
-        await assertSafeDirectory(settings, 'Steam settings directory')
-      await this.interfaceGenerator.generate(
-        join(
-          gbeDirectory,
-          'release',
-          'tools',
-          'generate_interfaces',
-          'generate_interfaces_x64.exe',
-        ),
-        join(installRoot, ...request.steamApiRelativePath.split('/')),
-        stagingDirectory,
-        join(settings, 'steam_interfaces.txt'),
-        signal,
-      )
-    }
-    await updateColdClientLoaderIni(
-      join(stagingDirectory, 'ColdClientLoader.ini'),
-      {
-        executableRelativePath: request.executableRelativePath,
-        appId: request.appId,
-        launchArguments: request.launchArguments,
-      },
+async function writeLoaderConfiguration(
+  installRoot: string,
+  stagingDirectory: string,
+  request: ColdClientSetupRequest,
+  signal: AbortSignal,
+): Promise<void> {
+  if (request.steamApiRelativePath) {
+    await assertSafeRelativeFile(installRoot, request.steamApiRelativePath)
+    const settings = join(stagingDirectory, 'steam_settings')
+    if (await lstatOrNull(settings))
+      await assertSafeDirectory(settings, 'Steam settings directory')
+    await generateSteamInterfaces(
+      join(installRoot, ...request.steamApiRelativePath.split('/')),
+      join(settings, 'steam_interfaces.txt'),
+      signal,
     )
   }
+  await updateColdClientLoaderIni(join(stagingDirectory, loaderIniFile), {
+    executableRelativePath: request.executableRelativePath,
+    appId: request.appId,
+    launchArguments: request.launchArguments,
+  })
 }
 
 function createColdClientInstallation(
@@ -532,9 +488,8 @@ async function preserveUnmanagedFiles(
     [
       ...managedCoreFiles,
       ...(previous?.managedCoreFiles ?? []),
-      'steamclient_loader_x86.exe',
-      'steamclient_loader_x64.exe',
-      'ColdClientLoader.ini',
+      ...Object.values(loaderExecutables),
+      loaderIniFile,
       ...(previous?.steamApiRelativePath || request.steamApiRelativePath
         ? ['steam_settings/steam_interfaces.txt']
         : []),
@@ -556,7 +511,7 @@ async function removeManagedInstallation(
   live: string,
   installation: ColdClientInstallation,
 ): Promise<void> {
-  const paths = ['ColdClientLoader.ini', ...installation.managedCoreFiles]
+  const paths = [loaderIniFile, ...installation.managedCoreFiles]
   if (installation.steamApiRelativePath)
     paths.push('steam_settings/steam_interfaces.txt')
   await assertCoreUpdateOwnership(live, paths, [])
@@ -624,50 +579,37 @@ function validateReviewedRequest(
   ) {
     throw new Error('The reviewed Steam launch entry is no longer available')
   }
-  const architecture = request.steamApiRelativePath
-    ?.toLowerCase()
-    .endsWith('steam_api.dll')
-    ? 'x86'
-    : 'x64'
-  if (request.loaderArchitecture !== architecture) {
-    throw new Error('The reviewed loader architecture is inconsistent')
-  }
 }
 
-async function copyGbeCore(
-  source: string,
+async function stageGbeCore(
+  gbeDirectory: string,
   destination: string,
-  architecture: 'x86' | 'x64',
+  architecture: ColdClientLoaderArchitecture,
   includeLoaderIni: boolean,
-): Promise<void> {
-  const files = [
-    ...gbeSharedCoreFiles,
-    `steamclient_loader_${architecture}.exe`,
-    ...(includeLoaderIni ? ['ColdClientLoader.ini'] : []),
-  ]
+): Promise<string[]> {
+  const source = join(gbeDirectory, gbeCoreDirectory)
+  const managedCoreFiles = gbeManagedCoreFiles(architecture)
+  const files = includeLoaderIni
+    ? [...managedCoreFiles, loaderIniFile]
+    : managedCoreFiles
   await mkdir(destination)
   await mkdir(join(destination, 'extra_dlls'))
-  await Promise.all(
-    files.map((path) =>
-      cp(
-        join(source, ...path.split('/')),
-        join(destination, ...path.split('/')),
-        {
-          errorOnExist: true,
-          force: false,
-        },
-      ),
-    ),
-  )
+  // Finish each copy before continuing so failure cleanup never races a pending write.
+  for (const path of files) {
+    await cp(join(source, path), join(destination, path), {
+      errorOnExist: true,
+      force: false,
+    })
+    await assertSafeRelativeFile(destination, path)
+  }
+  return managedCoreFiles
 }
 
 async function validateReviewedLoader(
   root: string,
   request: ColdClientSetupRequest,
 ): Promise<void> {
-  const ini = await readColdClientLoaderIniValues(
-    join(root, 'ColdClientLoader.ini'),
-  )
+  const ini = await readColdClientLoaderIniValues(join(root, loaderIniFile))
   const expectedExecutable = `..\\${request.executableRelativePath.replaceAll('/', '\\')}`
   if (
     ini.Exe !== expectedExecutable ||
@@ -684,7 +626,7 @@ async function validateInstalledCore(
   installation: ColdClientInstallation,
 ): Promise<void> {
   await assertSafeDirectory(root, 'ColdClient directory')
-  await assertSafeRelativeFile(root, 'ColdClientLoader.ini')
+  await assertSafeRelativeFile(root, loaderIniFile)
   if (installation.steamApiRelativePath) {
     await assertSafeRelativeFile(root, 'steam_settings/steam_interfaces.txt')
   }

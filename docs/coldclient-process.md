@@ -7,8 +7,8 @@ DLL.
 The process is available only on Windows and uses upstream releases of GBE
 Fork and 7-Zip:
 
-- GBE Fork supplies the loader, runtime DLLs, injection DLLs, and interface
-  generator.
+- GBE Fork supplies the loader, runtime DLLs, injection DLLs, and settings
+  templates.
 - `7zr.exe` extracts the GBE Fork release archive.
 
 Use **Generate Steam Settings** in the game's settings for the
@@ -80,16 +80,11 @@ The other loader and unrelated files from the GBE release are not copied.
 
 ## 3. Generate Steam interfaces
 
-When a Steam API DLL was selected, Kalamata runs GBE Fork's interface generator
-with the original DLL as its input:
-
-```text
-generate_interfaces_x64.exe <path-to-selected-steam-api-dll>
-```
-
-The generated `steam_interfaces.txt` is placed in
-`_ColdClient/steam_settings`. The original Steam API DLL is only read and stays
-in its original location.
+When a Steam API DLL was selected, Kalamata reads its embedded Steam interface
+version strings and writes a GBE-compatible `steam_interfaces.txt` in
+`_ColdClient/steam_settings`. The DLL stays untouched in its original location.
+Setup stops before replacing the live folder if the selected DLL has no
+recognized interfaces.
 
 This step is omitted when the game has no Steam API DLL.
 

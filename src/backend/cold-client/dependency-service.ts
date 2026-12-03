@@ -34,6 +34,7 @@ import {
   parseRemoteArtifact,
 } from './dependency-schema.ts'
 import { asError } from './error.ts'
+import { gbeRequiredCoreFiles } from './managed-inventory.ts'
 import { ColdClientMutationMutex } from './mutation-mutex.ts'
 import type {
   BackgroundDownloadCoordinator,
@@ -80,16 +81,7 @@ const definitions = {
     assetName: 'emu-win-release-vs26.7z',
     archive: true,
     requiredFiles: [
-      'release/steamclient_experimental/ColdClientLoader.ini',
-      'release/steamclient_experimental/GameOverlayRenderer.dll',
-      'release/steamclient_experimental/GameOverlayRenderer64.dll',
-      'release/steamclient_experimental/steamclient.dll',
-      'release/steamclient_experimental/steamclient64.dll',
-      'release/steamclient_experimental/steamclient_loader_x86.exe',
-      'release/steamclient_experimental/steamclient_loader_x64.exe',
-      'release/steamclient_experimental/extra_dlls/steamclient_extra_x86.dll',
-      'release/steamclient_experimental/extra_dlls/steamclient_extra_x64.dll',
-      'release/tools/generate_interfaces/generate_interfaces_x64.exe',
+      ...gbeRequiredCoreFiles,
       ...gbeSettingsExampleFiles.map(
         (name) => `${gbeSettingsExamplesPath}/${name}`,
       ),

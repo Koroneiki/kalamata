@@ -27,7 +27,6 @@ const gbeFiles = [
   'release/steamclient_experimental/steamclient_loader_x64.exe',
   'release/steamclient_experimental/extra_dlls/steamclient_extra_x86.dll',
   'release/steamclient_experimental/extra_dlls/steamclient_extra_x64.dll',
-  'release/tools/generate_interfaces/generate_interfaces_x64.exe',
   'release/steam_settings.EXAMPLE/configs.app.EXAMPLE.ini',
   'release/steam_settings.EXAMPLE/configs.main.EXAMPLE.ini',
   'release/steam_settings.EXAMPLE/configs.overlay.EXAMPLE.ini',

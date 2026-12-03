@@ -28,7 +28,6 @@ import { ColdClientMutationMutex } from '../backend/cold-client/mutation-mutex.t
 import { ColdClientOperationCoordinator } from '../backend/cold-client/operation-coordinator.ts'
 import { ColdClientJobQueue } from '../backend/cold-client/job-queue.ts'
 import { ColdClientGameInspector } from '../backend/cold-client/game-inspector.ts'
-import { ColdClientInterfaceGenerator } from '../backend/cold-client/interface-generator.ts'
 import { ColdClientReplacementService } from '../backend/cold-client/replacement.ts'
 import { ColdClientService } from '../backend/cold-client/service.ts'
 import { DownloadQueueCoordinator } from '../backend/operations/download-queue.ts'
@@ -184,7 +183,6 @@ const coldClientInspector = new ColdClientGameInspector(
   steam,
   coldClientDependencies,
 )
-const coldClientInterfaceGenerator = new ColdClientInterfaceGenerator()
 const coldClientReplacement = new ColdClientReplacementService(database, {
   reportCleanupError: (error) =>
     diagnostics.error({
@@ -196,7 +194,6 @@ const coldClient = new ColdClientService(
   database,
   coldClientDependencies,
   coldClientInspector,
-  coldClientInterfaceGenerator,
   coldClientOperations,
   coldClientReplacement,
   {

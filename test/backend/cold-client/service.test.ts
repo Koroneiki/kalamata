@@ -24,13 +24,36 @@ import type {
 import { removeTemporaryDirectory } from '../../helpers/filesystem.ts'
 
 let root: string | undefined
+const steamApi64Contents = Buffer.from(
+  [
+    'MZ\xff',
+    'SteamApps008',
+    'STEAMAPPS_INTERFACE_VERSION003',
+    'SteamClient020',
+    'SteamClient017',
+    'SteamClient021',
+    'STEAMCONTROLLER_INTERFACE_VERSION',
+    'SteamUtils010',
+    'SteamUser',
+    '',
+  ].join('\0'),
+  'latin1',
+)
+const steamApi64Interfaces = [
+  'STEAMAPPS_INTERFACE_VERSION003',
+  'SteamApps008',
+  'SteamClient017',
+  'STEAMCONTROLLER_INTERFACE_VERSION',
+  'SteamUtils010',
+  '',
+].join('\r\n')
 
 afterEach(async () => {
   if (root) await removeTemporaryDirectory(root)
   root = undefined
 })
 
-test('configures a complete reviewed ColdClient installation', async () => {
+test('configures ColdClient when the install path contains an apostrophe and non-ASCII characters', async () => {
   const fixture = await createFixture()
   const service = createService(fixture)
 
@@ -57,7 +80,12 @@ test('configures a complete reviewed ColdClient installation', async () => {
       join(live, 'steam_settings', 'steam_interfaces.txt'),
       'utf8',
     ),
-  ).toBe('interfaces')
+  ).toBe(steamApi64Interfaces)
+  expect(
+    await readFile(
+      join(fixture.installRoot, fixture.request.steamApiRelativePath!),
+    ),
+  ).toEqual(steamApi64Contents)
   await expect(
     access(join(live, 'steamclient_loader_x86.exe')),
   ).rejects.toThrow()
@@ -170,10 +198,6 @@ test('forgets ColdClient when the original install directory is gone', async () 
 test('copies both shared runtimes but only the selected x86 loader', async () => {
   const fixture = await createFixture()
   const steamApi = 'Game/Binaries/steam_api.dll'
-  await writeFile(
-    join(fixture.installRoot, ...steamApi.split('/')),
-    'steam api',
-  )
   fixture.draft.steamApiCandidates = [steamApi]
   fixture.draft.selectedSteamApiRelativePath = steamApi
   fixture.draft.loaderArchitecture = 'x86'
@@ -222,6 +246,36 @@ test('reports configured installations with missing interfaces as invalid', asyn
   })
 })
 
+test('keeps the previous ColdClient setup when the DLL has no recognized interfaces', async () => {
+  const fixture = await createFixture()
+  const service = createService(fixture)
+  await service.configure(fixture.request)
+  const previous = fixture.database.current
+  const before = await readdir(fixture.installRoot)
+  await writeFile(
+    join(fixture.installRoot, fixture.request.steamApiRelativePath!),
+    'MZ\0SteamUser\0',
+  )
+
+  await expect(service.configure(fixture.request)).rejects.toThrow(
+    'no interfaces were found',
+  )
+
+  expect(fixture.database.current).toEqual(previous)
+  expect(await readdir(fixture.installRoot)).toEqual(before)
+  expect(
+    await readFile(
+      join(
+        fixture.installRoot,
+        '_ColdClient',
+        'steam_settings',
+        'steam_interfaces.txt',
+      ),
+      'utf8',
+    ),
+  ).toBe(steamApi64Interfaces)
+})
+
 test('rejects a dependency change after review before replacing game files', async () => {
   const fixture = await createFixture()
   fixture.activateGbeV2()
@@ -265,7 +319,7 @@ test('sets up ColdClient after Steam settings generation and preserves those set
     'existing-overlay',
   )
   expect(await readFile(join(settings, 'steam_interfaces.txt'), 'utf8')).toBe(
-    'interfaces',
+    steamApi64Interfaces,
   )
   const review = await service.inspectSetup(10)
   expect(review).toMatchObject({
@@ -315,6 +369,9 @@ test('sets up ColdClient after Steam settings generation and preserves those set
   ).toBe('existing-overlay')
   expect(await readFile(join(settings, 'custom-user-file.txt'), 'utf8')).toBe(
     'preserve me',
+  )
+  expect(await readFile(join(settings, 'steam_interfaces.txt'), 'utf8')).toBe(
+    'SteamClient016\r\n',
   )
   expect(fixture.database.current?.configuredAt).toBe(3000)
   expect(fixture.database.current).toMatchObject({
@@ -420,12 +477,6 @@ function createService(
         return { ...inspect(), gbe: { assetId: gbe.assetId, tag: gbe.tag } }
       },
     },
-    {
-      generate: async (_executable, _dll, _temporary, destination) => {
-        await mkdir(join(destination, '..'), { recursive: true })
-        await writeFile(destination, 'interfaces')
-      },
-    },
     operations,
     replacement,
     {
@@ -438,7 +489,7 @@ function createService(
 
 async function createFixture() {
   root = await mkdtemp(join(tmpdir(), 'kalamata-coldclient-service-'))
-  const installRoot = join(root, 'game')
+  const installRoot = join(root, "Volvy's Café")
   const gbeRoot = join(root, 'gbe')
   const gbeV2Root = join(root, 'gbe-v2')
   const core = join(gbeRoot, 'release', 'steamclient_experimental')
@@ -448,20 +499,17 @@ async function createFixture() {
     mkdir(join(installRoot, '_ColdClient'), { recursive: true }),
     mkdir(join(core, 'extra_dlls'), { recursive: true }),
     mkdir(join(coreV2, 'extra_dlls'), { recursive: true }),
-    mkdir(join(gbeRoot, 'release', 'tools', 'generate_interfaces'), {
-      recursive: true,
-    }),
   ])
   await Promise.all([
     writeFile(join(installRoot, 'Game', 'Binaries', 'Game.exe'), 'game'),
     writeFile(join(installRoot, 'Alternate.exe'), 'alternate'),
     writeFile(
       join(installRoot, 'Game', 'Binaries', 'steam_api.dll'),
-      'steam api x86',
+      'MZ\0SteamClient016\0',
     ),
     writeFile(
       join(installRoot, 'Game', 'Binaries', 'steam_api64.dll'),
-      'steam api',
+      steamApi64Contents,
     ),
     writeFile(join(installRoot, '_ColdClient', 'old.txt'), 'old'),
     writeFile(join(core, 'ColdClientLoader.ini'), loaderIni()),
@@ -495,16 +543,6 @@ async function createFixture() {
     writeFile(
       join(coreV2, 'extra_dlls', 'steamclient_extra_x64.dll'),
       'extra x64 v2',
-    ),
-    writeFile(
-      join(
-        gbeRoot,
-        'release',
-        'tools',
-        'generate_interfaces',
-        'generate_interfaces_x64.exe',
-      ),
-      'generator',
     ),
   ])
   const gbe = artifact('gbe', 101, 'gbe-v1')

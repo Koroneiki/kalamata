@@ -34,8 +34,8 @@ progress rules, and translated achievement text, use **Settings → Steam sign-i
   app; warn about unavailable or unsupported mappings without failing base
   generation.
 - **`steam_interfaces.txt`:** Optional legacy interface list derived from the
-  installed game's Steam API library when ColdClient needs it. See
-  [GBE's interface tool][interfaces].
+  installed game's Steam API DLL during
+  [ColdClient setup](coldclient-process.md#3-generate-steam-interfaces).
 
 Omit optional files or fields when there is no reliable source. Other VS26
 inputs, such as `leaderboards.txt` and mod definitions, are title-specific
@@ -183,7 +183,6 @@ locked icons. Verify the generated folder with the VS26 runtime on Windows as
 well as against the examples and reader source.
 
 [vs26]: https://github.com/Detanup01/gbe_fork/tree/release-2026_09_27/post_build/steam_settings.EXAMPLE
-[interfaces]: https://github.com/Detanup01/gbe_fork/blob/release-2026_09_27/post_build/README.generate_interfaces.md
 [ach-reader]: https://github.com/Detanup01/gbe_fork/blob/release-2026_09_27/dll/steam_user_stats.cpp
 [community]: https://github.com/PSerban93/Achievements/blob/7611e3f4e13e2ee2742dca4720ce2a2f1c9c3828/utils/steam-community-schema.js
 [steam-stats]: https://partner.steamgames.com/doc/webapi/ISteamUserStats
