@@ -16,12 +16,12 @@ import {
   setupDownloadQueue,
 } from './download-queue-fixtures.ts'
 
-function input(depotId: number, manifestId: string): ApplicationDepotInput {
+function input(entry: ReturnType<typeof depot>): ApplicationDepotInput {
   return {
-    depotId,
+    depotId: entry.depotId,
     ownerAppId: 100,
-    manifestId,
-    manifestPath: '/unused',
+    manifestId: entry.manifest.gid_manifest,
+    manifest: entry.manifest,
     depotKey: Buffer.alloc(32),
   }
 }
@@ -191,7 +191,7 @@ test('reports case-only path changes as removal and addition', () => {
   ).toBe('4')
 })
 
-test('ignores executable mode changes in the Windows staging estimate', () => {
+test('mode-only changes do not require staging space', () => {
   const installed = depot(1, 'old', { file: 'same' })
   const desired = depot(1, 'new', { file: 'same' })
   desired.manifest.files[0]!.flags = 32
@@ -203,7 +203,7 @@ test('ignores executable mode changes in the Windows staging estimate', () => {
   expect(
     compareApplicationManifests(100, [installed], [desired], 'linux')
       .estimatedStagingBytes,
-  ).toBe('4')
+  ).toBe('0')
 })
 
 test('includes directory paths in added and removed counts', () => {
@@ -260,15 +260,11 @@ test('estimates downloads after reusing current manifest chunks', async () => {
     depot(1, 'new', { 'renamed.bin': 'shared', 'added.bin': 'new' }),
   ]
 
-  const preview = await previewApplicationOperation(
-    100,
-    {
-      installedDepots: [input(1, 'old')],
-      desiredDepots: [input(1, 'new')],
-      desiredDepotIds: [1],
-    },
-    { loadApplicationDepots: async () => [...installed, ...desired] },
-  )
+  const preview = await previewApplicationOperation(100, {
+    installedDepots: installed.map(input),
+    desiredDepots: desired.map(input),
+    desiredDepotIds: [1],
+  })
 
   expect(preview.networkPayloadUpperBoundBytes).toBe('9')
   expect(preview.estimatedDownloadBytes).toBe('3')

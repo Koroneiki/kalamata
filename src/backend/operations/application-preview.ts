@@ -1,4 +1,3 @@
-import type { DepotDownloadService } from '../depot/depot-download-service.ts'
 import {
   buildProjection,
   changedProjectionFiles,
@@ -6,7 +5,7 @@ import {
   isConfigFile,
   isDirectory,
   isUserConfig,
-  sameFileContentAndMode,
+  sameFileContent,
   sumProjectionFiles,
   sumUniqueCompressedChunks,
   uniqueCompressedChunkSizes,
@@ -23,16 +22,13 @@ import { plannedBuildId } from './application-build.ts'
 export async function previewApplicationOperation(
   appId: number,
   plan: ApplicationPlan,
-  manifests: Pick<DepotDownloadService, 'loadApplicationDepots'>,
 ): Promise<ApplicationOperationPreview> {
-  const loaded = await manifests.loadApplicationDepots([
-    ...plan.installedDepots,
-    ...plan.desiredDepots,
-  ])
-  const installed = loaded.slice(0, plan.installedDepots.length)
-  const desired = loaded.slice(plan.installedDepots.length)
   return {
-    ...compareApplicationManifests(appId, installed, desired),
+    ...compareApplicationManifests(
+      appId,
+      plan.installedDepots,
+      plan.desiredDepots,
+    ),
     build: {
       currentId: plannedBuildId(appId, plan.installedDepots),
       targetId: plannedBuildId(appId, plan.desiredDepots),
@@ -92,13 +88,13 @@ function estimatedDownloadSize(
 function estimatedStagedFiles(
   source: Projection,
   changedFiles: ProjectionEntry[],
-  platform: NodeJS.Platform,
 ): ProjectionEntry[] {
   return changedFiles.filter((entry) => {
     const previous = source.get(entry.key)
     const reusableInPlace =
-      isUserConfig(entry.file) ||
-      sameFileContentAndMode(previous, entry, platform)
+      previous &&
+      !isDirectory(previous.file) &&
+      (isUserConfig(entry.file) || sameFileContent(previous.file, entry.file))
     return !reusableInPlace
   })
 }
@@ -207,7 +203,7 @@ export function compareApplicationManifests(
   const source = buildProjection(installed, appId, platform)
   const target = buildProjection(desired, appId, platform)
   const changedFiles = changedProjectionFiles(source, target)
-  const stagedFiles = estimatedStagedFiles(source, changedFiles, platform)
+  const stagedFiles = estimatedStagedFiles(source, changedFiles)
   const networkPayloadUpperBound = sumUniqueCompressedChunks(changedFiles)
   // Preview assumes the current manifest is installed correctly; execution
   // verifies every reusable chunk before trusting the lower estimate.
@@ -218,10 +214,13 @@ export function compareApplicationManifests(
   )
   // Counts describe manifest path changes and must not collapse case-only moves
   // just because the preview runs on a case-insensitive host filesystem.
-  const fileCounts = projectionFileCounts(
-    buildProjection(installed, appId, 'linux'),
-    buildProjection(desired, appId, 'linux'),
-  )
+  const caseInsensitive = platform === 'darwin' || platform === 'win32'
+  const fileCounts = caseInsensitive
+    ? projectionFileCounts(
+        buildProjection(installed, appId, 'linux'),
+        buildProjection(desired, appId, 'linux'),
+      )
+    : projectionFileCounts(source, target)
   // A depot is fully overridden only when it owns no final file or directory.
   const overlaps = applicationOverlaps(desired, target, platform)
   const counts = { install: 0, remove: 0, update: 0 }

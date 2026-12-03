@@ -1,11 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { join } from 'node:path'
-import { readFile } from 'node:fs/promises'
-import { parseManifest } from '../src/backend/depot/manifests/manifest-codec'
 import { normalizeAppDetails } from '../src/backend/apps/product-normalizer'
 import { previewApplicationOperation } from '../src/backend/operations/application-preview'
-import type { ApplicationPlan } from '../src/backend/operations/application-planner'
 import {
   historicalTargets,
   isBuildInstalled,
@@ -359,21 +356,7 @@ test('historical target strings reach preview, durable queue restart and committ
   const steam = {
     getProductInfoWithDlc: async () => products('42'),
     reconcileApplication: successfulReconciliation,
-    previewApplicationOperation: (id: number, plan: ApplicationPlan) =>
-      previewApplicationOperation(id, plan, {
-        loadApplicationDepots: (inputs) =>
-          Promise.all(
-            inputs.map(async (input) => ({
-              depotId: input.depotId,
-              ownerAppId: input.ownerAppId,
-              pinned: input.pinned,
-              manifest: parseManifest(
-                await readFile(input.manifestPath),
-                input.depotKey,
-              ),
-            })),
-          ),
-      }),
+    previewApplicationOperation,
   }
   const queue = new DownloadQueueCoordinator(steam, fixture.database)
   const preview = await queue.previewApplicationOperation({

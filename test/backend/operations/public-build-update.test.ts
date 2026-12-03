@@ -1,7 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { AvailableUpdateService } from '../../../src/backend/apps/available-update-service'
 import { normalizeAppDetails } from '../../../src/backend/apps/product-normalizer'
-import { DepotDownloadService } from '../../../src/backend/depot/depot-download-service'
 import { previewApplicationOperation } from '../../../src/backend/operations/application-preview'
 import { DownloadQueueCoordinator } from '../../../src/backend/operations/download-queue'
 import {
@@ -37,7 +36,6 @@ test('the live snapshot and update preview follow manifests even when the build 
     manifestId: second,
     changeId: 2,
   })
-  const manifests = new DepotDownloadService({} as never)
   const steam = {
     getProductInfoWithDlc: async () => feed,
     getProductInfoWithDlcBatch: async () => new Map([[APP_ID, feed]]),
@@ -47,8 +45,7 @@ test('the live snapshot and update preview follow manifests even when the build 
     {
       ...steam,
       reconcileApplication: successfulReconciliation,
-      previewApplicationOperation: (appId, plan) =>
-        previewApplicationOperation(appId, plan, manifests),
+      previewApplicationOperation,
     },
     database,
   )

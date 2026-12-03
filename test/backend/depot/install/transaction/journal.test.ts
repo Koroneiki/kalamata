@@ -1,9 +1,16 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readJournal } from '../../../../../src/backend/depot/install/transaction/journal.ts'
-import type { TransactionJournal } from '../../../../../src/backend/depot/install/transaction/types.ts'
+import {
+  checkpointJournal,
+  completeChunk,
+  readJournal,
+} from '../../../../../src/backend/depot/install/transaction/journal.ts'
+import type {
+  JournalContext,
+  TransactionJournal,
+} from '../../../../../src/backend/depot/install/transaction/types.ts'
 
 let directory: string | undefined
 
@@ -60,6 +67,42 @@ test('rejects incomplete file install actions before recovery', async () => {
   await expect(readJournal(path)).rejects.toMatchObject({
     kind: 'recovery',
     message: `Malformed journal ${path}`,
+  })
+})
+
+test('checkpointing survives a torn completion tail and resumes from a compacted snapshot', async () => {
+  const journal = validJournal()
+  const path = await writeTestJournal(journal)
+  const snapshot = await readFile(path, 'utf8')
+  const local = `${'a'.repeat(40)}:4`
+  const downloaded = `${'b'.repeat(40)}:3`
+  const context: JournalContext = {
+    path,
+    journal,
+    write: Promise.resolve(),
+    resumed: false,
+  }
+  await completeChunk(context, local, 'local', 0, '3')
+  expect(await readFile(path, 'utf8')).toBe(snapshot)
+  await appendFile(
+    join(directory!, 'completed-chunks.jsonl'),
+    '{"key":"incomplete',
+  )
+
+  const restored = await readJournal(path)
+  expect(restored.completedChunks).toEqual({
+    [local]: { source: 'local', networkBytes: '0' },
+  })
+  expect(restored.estimatedDownloadBytes).toBe('3')
+  const resumed = { ...context, journal: restored, resumed: true }
+  await checkpointJournal(resumed)
+  await completeChunk(resumed, downloaded, 'network', 3)
+  expect(await readJournal(path)).toMatchObject({
+    completedChunks: {
+      [local]: { source: 'local', networkBytes: '0' },
+      [downloaded]: { source: 'network', networkBytes: '3' },
+    },
+    estimatedDownloadBytes: '3',
   })
 })
 

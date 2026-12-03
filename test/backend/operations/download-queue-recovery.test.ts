@@ -1,8 +1,9 @@
 import { afterEach, expect, mock } from 'bun:test'
-import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { installStateDirectory } from '../../../src/backend/depot/install/internal-paths.ts'
 import type { ReconcileApplicationOptions } from '../../../src/backend/depot/depot-download-service.ts'
+import { parseManifest } from '../../../src/backend/depot/manifests/manifest-codec.ts'
 import { ApplicationTransactionError } from '../../../src/backend/depot/install/transaction/types.ts'
 import {
   getResumableApplicationTransaction,
@@ -125,7 +126,7 @@ test('transfer exhaustion remains resumable and cancellable', async () => {
 
 test('startup restores an explicitly paused download with its reserved path', async () => {
   const fixture = await setup()
-  const options = restoreOptions(fixture)
+  const options = await restoreOptions(fixture)
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
   await writeQueueStagingJournal(options, true)
 
@@ -162,7 +163,7 @@ test('startup restores an explicitly paused download with its reserved path', as
 
 test('startup pauses a download interrupted while running until resumed', async () => {
   const fixture = await setup()
-  const options = restoreOptions(fixture)
+  const options = await restoreOptions(fixture)
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
   await writeQueueStagingJournal(options, false, '12')
   const finish = deferred<void>()
@@ -269,7 +270,7 @@ test('shutdown preserves a downloading journal even when the transfer rejects wi
 test('startup leaves a queued paused journal under queue ownership', async () => {
   const fixture = await setup()
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
-  await writeQueueStagingJournal(restoreOptions(fixture), true)
+  await writeQueueStagingJournal(await restoreOptions(fixture), true)
   fixture.database.appendApplicationQueueItem({
     id: 'queued-paused',
     appId: APP_ID,
@@ -295,7 +296,7 @@ test('startup leaves a queued paused journal under queue ownership', async () =>
 test('removing queued paused work discards its journal first', async () => {
   const fixture = await setup()
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
-  await writeQueueStagingJournal(restoreOptions(fixture), true)
+  await writeQueueStagingJournal(await restoreOptions(fixture), true)
   fixture.database.appendApplicationQueueItem({
     id: 'queued-paused',
     appId: APP_ID,
@@ -472,13 +473,18 @@ test('cleanup failure transitions to repair-required instead of staying active',
   })
 })
 
-function restoreOptions(
+async function restoreOptions(
   fixture: DownloadQueueFixture,
-): ReconcileApplicationOptions {
+): Promise<ReconcileApplicationOptions> {
   const depot = DEPOTS[0]
-  const manifest = fixture.database
+  const row = fixture.database
     .getManifestRows(depot.depotId)
     .find(({ manifestId }) => manifestId === depot.manifestId)!
+  const depotKey = Buffer.from(depot.key, 'hex')
+  const manifest = parseManifest(
+    await readFile(join(fixture.database.dataRoot, row.relativePath)),
+    depotKey,
+  )
   return {
     dataRoot: fixture.database.dataRoot,
     kind: 'download',
@@ -490,8 +496,8 @@ function restoreOptions(
         depotId: depot.depotId,
         ownerAppId: APP_ID,
         manifestId: depot.manifestId,
-        manifestPath: join(fixture.database.dataRoot, manifest.relativePath),
-        depotKey: Buffer.from(depot.key, 'hex'),
+        manifest,
+        depotKey,
       },
     ],
     reconcile: async () => {},

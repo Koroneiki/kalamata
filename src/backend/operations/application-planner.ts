@@ -7,7 +7,7 @@ import { ApplicationTransactionError } from '../depot/install/transaction/types.
 import { abortable } from '../shared/abortable.ts'
 import type { ProductInfoResult } from '../steam/types.ts'
 import type { KalamataDatabase } from '../../db/database.ts'
-import { validateManagedManifest } from '../../db/manifest-files.ts'
+import { readManagedManifest } from '../../db/manifest-files.ts'
 import { depotKeyFromHex } from '../../db/validation.ts'
 import type { DepotManifestTarget, OperationKind } from '../../types/rpc.ts'
 import type {
@@ -449,7 +449,7 @@ async function planDepot(
   const resourceKey = `${depotId}:${manifestId}`
   let resource = resources.get(resourceKey)
   if (!resource) {
-    resource = loadDepotResource(depotId, manifestId, database)
+    resource = loadDepotResource(depotId, manifestId, database, signal)
     resources.set(resourceKey, resource)
   }
   return {
@@ -463,6 +463,7 @@ async function loadDepotResource(
   depotId: number,
   manifestId: string,
   database: KalamataDatabase,
+  signal: AbortSignal,
 ): Promise<Omit<ApplicationDepotInput, 'ownerAppId' | 'pinned'>> {
   const row = database
     .getManifestRows(depotId)
@@ -475,15 +476,17 @@ async function loadDepotResource(
     )
   try {
     const depotKey = depotKeyFromHex(keyText)
-    const manifestPath = await validateManagedManifest(
+    const { manifest } = await readManagedManifest(
       database.dataRoot,
       depotId,
       manifestId,
       row.relativePath,
       depotKey,
+      signal,
     )
-    return { depotId, manifestId, manifestPath, depotKey }
+    return { depotId, manifestId, manifest, depotKey }
   } catch (error) {
+    signal.throwIfAborted()
     throw new ApplicationTransactionError(
       'unavailable-resource',
       `Depot ${depotId} manifest or key is invalid`,

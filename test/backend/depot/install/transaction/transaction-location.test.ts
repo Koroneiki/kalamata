@@ -165,6 +165,29 @@ test('cross-volume commits support removals and file/directory replacements', as
   )
 })
 
+for (const kind of ['reconcile', 'repair'] as const) {
+  test(`cross-volume ${kind} restores a missing managed file`, async () => {
+    const { game, dataRoot } = await fixture()
+    crossVolume(game, dataRoot)
+    const stats = await fs.stat(game)
+    const stat = spyOn(fs, 'stat')
+      .mockResolvedValueOnce({ ...stats, dev: 1 })
+      .mockResolvedValueOnce({ ...stats, dev: 2 })
+    const installed = depot(10, '1', { 'missing.bin': 'old' })
+    const desired =
+      kind === 'repair' ? installed : depot(10, '2', { 'missing.bin': 'new' })
+    try {
+      await run(game, [installed], [desired], { kind, dataRoot })
+    } finally {
+      stat.mockRestore()
+    }
+
+    expect(await fs.readFile(join(game, 'missing.bin'), 'utf8')).toBe(
+      kind === 'repair' ? 'old' : 'new',
+    )
+  })
+}
+
 for (const boundary of [
   'backup-copied',
   'backup-published',

@@ -136,6 +136,19 @@ export function removeNestedPaths(paths: string[]): string[] {
     .sort((left, right) => pathDepth(left) - pathDepth(right))
 }
 
+export function hasPathOrAncestor(
+  paths: ReadonlySet<string>,
+  key: string,
+): boolean {
+  for (
+    let path = key;
+    path;
+    path = path.slice(0, Math.max(0, path.lastIndexOf('/')))
+  )
+    if (paths.has(path)) return true
+  return false
+}
+
 export function fileSize(file: ManifestFile): number {
   const size = Number(file.size)
   if (!Number.isSafeInteger(size) || size < 0)
@@ -208,15 +221,26 @@ export function sameFileContentAndMode(
 ): boolean {
   return (
     previous !== undefined &&
-    !isDirectory(previous.file) &&
-    !isDirectory(target.file) &&
-    previous.file.size === target.file.size &&
-    previous.file.sha_content.toLowerCase() ===
-      target.file.sha_content.toLowerCase() &&
+    sameFileContent(previous.file, target.file) &&
     (platform === 'win32' ||
-      Boolean(previous.file.flags & EXECUTABLE) ===
-        Boolean(target.file.flags & EXECUTABLE))
+      isExecutable(previous.file) === isExecutable(target.file))
   )
+}
+
+export function sameFileContent(
+  previous: ManifestFile,
+  target: ManifestFile,
+): boolean {
+  return (
+    !isDirectory(previous) &&
+    !isDirectory(target) &&
+    previous.size === target.size &&
+    previous.sha_content.toLowerCase() === target.sha_content.toLowerCase()
+  )
+}
+
+export function isExecutable(file: ManifestFile): boolean {
+  return Boolean(file.flags & EXECUTABLE)
 }
 
 export function executableModeMatches(
@@ -224,7 +248,7 @@ export function executableModeMatches(
   file: ManifestFile,
 ): boolean {
   if (process.platform === 'win32') return true
-  return Boolean(mode & 0o111) === Boolean(file.flags & EXECUTABLE)
+  return Boolean(mode & 0o111) === isExecutable(file)
 }
 
 export function pathDepth(path: string): number {

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { resolveManifestPath } from '../filesystem.ts'
 import {
   ApplicationTransactionError,
+  filesystemErrorCode,
   type TransactionJournal,
 } from './types.ts'
 
@@ -45,7 +46,12 @@ export async function assertTransactionSpace(
 async function pathUsage(
   path: string,
 ): Promise<{ logical: bigint; allocated: bigint }> {
-  const info = await lstat(path, { bigint: true })
+  const info = await lstat(path, { bigint: true }).catch((error) => {
+    if (['ENOENT', 'ENOTDIR'].includes(filesystemErrorCode(error) ?? ''))
+      return undefined
+    throw error
+  })
+  if (!info) return { logical: 0n, allocated: 0n }
   if (info.isSymbolicLink())
     throw new Error(`Backup path became a symbolic link: ${path}`)
   if (!info.isDirectory())
