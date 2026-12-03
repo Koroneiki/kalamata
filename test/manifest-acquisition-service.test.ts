@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { createCipheriv } from 'node:crypto'
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ManifestAcquisitionService } from '../src/backend/depot/manifests/manifest-acquisition-service.ts'
+import {
+  DIRECTORY,
+  SYMLINK,
+} from '../src/backend/depot/manifests/manifest-utils.ts'
 import { DepotKeyAcquisitionService } from '../src/backend/depot/keys/depot-key-acquisition-service.ts'
 import { HubcapArchive } from '../src/backend/depot/keys/hubcap-archive.ts'
 import { BackgroundDownloadCoordinator } from '../src/backend/downloads/background-download-coordinator.ts'
@@ -12,6 +17,7 @@ import { SteamService } from '../src/backend/index.ts'
 import type { SteamContentUser } from '../src/backend/steam/types.ts'
 import { KalamataDatabase } from '../src/db/database.ts'
 import { removeTemporaryDirectory } from './helpers/filesystem.ts'
+import { encodeManifest } from './helpers/manifest-fixture.ts'
 
 const MANIFESTS = [
   { appId: 2379780, depotId: 2379781, manifestId: '3512319404653808464' },
@@ -99,80 +105,90 @@ describe('ManifestAcquisitionService', () => {
     },
   )
 
-  fixtureTest(
-    'shares a single quota-counted Hubcap ZIP across keys and manifests',
-    async () => {
-      const request = MANIFESTS[0]
-      const db = await openDatabase()
-      db.updateSettings({ ...SETTINGS, platforms: [...SETTINGS.platforms] })
-      const zip = new AdmZip()
-      zip.addFile(
-        `${request.appId}.lua`,
-        Buffer.from(`addappid(${request.depotId}, 1, "${'a'.repeat(64)}")`),
-      )
-      zip.addFile(
-        `${request.depotId}_${request.manifestId}.manifest`,
-        await fixtureContents(request),
-      )
-      const calls: string[] = []
-      const fetcher = async (input: string | URL | Request) => {
-        const url = String(input)
-        calls.push(url)
-        if (url.endsWith('/depotkeys.json')) return Response.json({})
-        if (url.includes('raw.githubusercontent.com'))
-          return new Response(null, { status: 404 })
-        if (url.endsWith('/api/v1/depot-keys'))
-          return Response.json({
-            status: 'success',
-            depot_ids: [String(request.depotId)],
-          })
-        if (url.endsWith('/contents')) return manifestContents(request)
-        if (url.endsWith('/user/stats')) return hubcapUsage(1)
-        if (url.endsWith(`/api/v1/manifest/${request.appId}`))
-          return new Response(Uint8Array.from(zip.toBuffer()).buffer)
-        return new Response(null, { status: 404 })
-      }
-      const archive = new HubcapArchive(fetcher)
-      const keys = new DepotKeyAcquisitionService(
-        db,
-        fetcher,
-        undefined,
-        async () => true,
-        archive,
-      )
-      const manifests = new ManifestAcquisitionService(
-        {
-          getClient: async () => {
-            throw new Error('CDN must not run')
+  test('shares a single quota-counted Hubcap ZIP across keys and manifests', async () => {
+    const request = MANIFESTS[0]
+    const db = await openDatabase()
+    db.updateSettings({ ...SETTINGS, platforms: [...SETTINGS.platforms] })
+    const zip = new AdmZip()
+    zip.addFile(
+      `${request.appId}.lua`,
+      Buffer.from(`addappid(${request.depotId}, 1, "${'a'.repeat(64)}")`),
+    )
+    zip.addFile(
+      `${request.depotId}_${request.manifestId}.manifest`,
+      encodeManifest({
+        depot_id: request.depotId,
+        gid_manifest: request.manifestId,
+        filenames_encrypted: false,
+        cb_disk_original: '0',
+        cb_disk_compressed: '0',
+        files: [
+          {
+            filename: 'data',
+            flags: DIRECTORY,
+            size: '0',
+            sha_content: '',
+            chunks: [],
           },
-        },
-        db,
-        fetcher,
-        async () => {
+        ],
+      }),
+    )
+    const calls: string[] = []
+    const fetcher = async (input: string | URL | Request) => {
+      const url = String(input)
+      calls.push(url)
+      if (url.endsWith('/depotkeys.json')) return Response.json({})
+      if (url.includes('raw.githubusercontent.com'))
+        return new Response(null, { status: 404 })
+      if (url.endsWith('/api/v1/depot-keys'))
+        return Response.json({
+          status: 'success',
+          depot_ids: [String(request.depotId)],
+        })
+      if (url.endsWith('/contents')) return manifestContents(request)
+      if (url.endsWith('/user/stats')) return hubcapUsage(1)
+      if (url.endsWith(`/api/v1/manifest/${request.appId}`))
+        return new Response(Uint8Array.from(zip.toBuffer()).buffer)
+      return new Response(null, { status: 404 })
+    }
+    const archive = new HubcapArchive(fetcher)
+    const keys = new DepotKeyAcquisitionService(
+      db,
+      fetcher,
+      undefined,
+      async () => true,
+      archive,
+    )
+    const manifests = new ManifestAcquisitionService(
+      {
+        getClient: async () => {
           throw new Error('CDN must not run')
         },
-        archive,
-      )
+      },
+      db,
+      fetcher,
+      async () => {
+        throw new Error('CDN must not run')
+      },
+      archive,
+    )
 
-      expect(
-        (
-          await keys.acquire({
-            appId: request.appId,
-            depotIds: [request.depotId],
-          })
-        ).acquiredDepotIds,
-      ).toEqual([request.depotId])
-      expect((await manifests.acquire(request)).manifest?.depotId).toBe(
-        request.depotId,
-      )
-      expect(
-        calls.filter((url) =>
-          url.endsWith(`/api/v1/manifest/${request.appId}`),
-        ),
-      ).toHaveLength(1)
-      expect(calls.filter((url) => url.endsWith('/user/stats'))).toHaveLength(2)
-    },
-  )
+    expect(
+      (
+        await keys.acquire({
+          appId: request.appId,
+          depotIds: [request.depotId],
+        })
+      ).acquiredDepotIds,
+    ).toEqual([request.depotId])
+    expect((await manifests.acquire(request)).manifest?.depotId).toBe(
+      request.depotId,
+    )
+    expect(
+      calls.filter((url) => url.endsWith(`/api/v1/manifest/${request.appId}`)),
+    ).toHaveLength(1)
+    expect(calls.filter((url) => url.endsWith('/user/stats'))).toHaveLength(2)
+  })
   fixtureTest(
     'records the successful Steam CDN code providers across a manifest group',
     async () => {
@@ -356,6 +372,48 @@ describe('ManifestAcquisitionService', () => {
       hubcap: { status: 'missing-key' },
     })
     expect(getClient).not.toHaveBeenCalled()
+  })
+
+  test('rejects unsupported files before publishing a manifest with a known key', async () => {
+    const request = MANIFESTS[0]
+    const db = await openDatabase()
+    const key = Buffer.alloc(32, 1)
+    db.setDepotKey(request.depotId, key.toString('hex'))
+    const iv = Buffer.alloc(16, 2)
+    const ivCipher = createCipheriv('aes-256-ecb', key, null).setAutoPadding(
+      false,
+    )
+    const cipher = createCipheriv('aes-256-cbc', key, iv)
+    const filename = Buffer.concat([
+      ivCipher.update(iv),
+      ivCipher.final(),
+      cipher.update('framework/Resources\0'),
+      cipher.final(),
+    ]).toString('base64')
+    const manifest = encodeManifest({
+      depot_id: request.depotId,
+      gid_manifest: request.manifestId,
+      filenames_encrypted: true,
+      cb_disk_original: '0',
+      cb_disk_compressed: '0',
+      files: [
+        {
+          filename,
+          flags: SYMLINK,
+          linktarget: 'Versions/A/Resources',
+          size: '0',
+          sha_content: '',
+          chunks: [],
+        },
+      ],
+    })
+    const service = createService(db, mockFetcher(), async () => manifest)
+
+    await expect(service.acquire(request)).rejects.toThrow(
+      'Manifest symlinks are not supported: framework/Resources',
+    )
+    expect(await readdir(join(root!, 'manifest-files'))).toEqual([])
+    expect(db.getManifestRows(request.depotId)).toEqual([])
   })
 
   test('requests codes from ManifestDeX with the required client identity', async () => {

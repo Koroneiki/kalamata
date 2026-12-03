@@ -134,6 +134,7 @@ async function runUnlocked(
   const { changed, changedFiles, modeChanges, requiredBytes } =
     await planStaging(options, source, target, progress, resumed)
   emitProgress(options, progress)
+  throwIfAborted(options.signal)
   if (
     changed.length + modeChanges.length === 0 &&
     !filesystemChangesNeeded(source, target)

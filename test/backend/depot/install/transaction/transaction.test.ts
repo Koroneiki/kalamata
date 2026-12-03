@@ -82,6 +82,26 @@ describe('application filesystem transactions', () => {
     expect(await text('game.bin')).toBe('old')
   })
 
+  test('honors cancellation before a metadata-only reconciliation', async () => {
+    directory = await tempDirectory()
+    const installed = depot(10, '1', { 'game.bin': 'same' })
+    const wanted = depot(10, '2', { 'game.bin': 'same' })
+    await writeFile(join(directory, 'game.bin'), 'same')
+    const controller = new AbortController()
+    const reconcile = mock(async () => {})
+
+    await expect(
+      run(directory, [installed], [wanted], {
+        signal: controller.signal,
+        reconcile,
+        onEvent: (event) => {
+          if (event.type === 'progress') controller.abort()
+        },
+      }),
+    ).rejects.toMatchObject({ kind: 'cancellation' })
+    expect(reconcile).not.toHaveBeenCalled()
+  })
+
   test('installs, updates, removes, and preserves unrelated files in one transaction', async () => {
     directory = await tempDirectory()
     await writeFile(join(directory, 'update.bin'), 'old')
@@ -461,6 +481,19 @@ describe('application filesystem transactions', () => {
     expect(await exists('settings.cfg')).toBe(false)
   })
 
+  test('refreshes an edited versioned config even when the new template is identical', async () => {
+    directory = await tempDirectory()
+    const installed = depot(10, '1', { 'config.ini': 'default' })
+    const desired = depot(10, '2', { 'config.ini': 'default' })
+    installed.manifest.files[0]!.flags = 2
+    desired.manifest.files[0]!.flags = 2
+    await writeFile(join(directory, 'config.ini'), 'changed')
+
+    await run(directory, [installed], [desired])
+
+    expect(await text('config.ini')).toBe('default')
+  })
+
   test('trusts a valid completion ledger without downloading the staged chunk', async () => {
     directory = await tempDirectory()
     const desired = depot(10, '1', { 'game.bin': 'good' })
@@ -740,6 +773,50 @@ describe('application filesystem transactions', () => {
     ])
   })
 
+  test('uses the refreshed server list for later chunks after mixed failures', async () => {
+    directory = await tempDirectory()
+    const desired = depot(
+      10,
+      '1',
+      Object.fromEntries(
+        Array.from({ length: 16 }, (_, index) => [
+          `file-${index}`,
+          String(index),
+        ]),
+      ),
+    )
+    let serverRequestCount = 0
+    desired.client.getContentServers = async () => ({
+      servers:
+        ++serverRequestCount === 1
+          ? [{ Host: 'missing' }, { Host: 'busy' }]
+          : [{ Host: 'working' }],
+    })
+    const original = desired.client.downloadChunk
+    const initialChunks = new Set<string>()
+    desired.client.downloadChunk = async (
+      appId,
+      depotId,
+      sha,
+      server,
+      signal,
+      size,
+    ) => {
+      if (server.Host !== 'working') {
+        initialChunks.add(sha)
+        if (server.Host === 'missing') throw new HttpStatusError(404)
+        throw new HttpStatusError(503)
+      }
+      return original(appId, depotId, sha, server, signal, size)
+    }
+
+    await run(directory, [], [desired])
+
+    expect(serverRequestCount).toBe(2)
+    expect(initialChunks.size).toBeLessThan(16)
+    expect(await text('file-15')).toBe('15')
+  })
+
   test('prefers the least-loaded content server', async () => {
     directory = await tempDirectory()
     const desired = depot(10, '1', { 'game.bin': 'new' })
@@ -941,10 +1018,12 @@ describe('application filesystem transactions', () => {
 
     const first = await archiveUnresolvedApplicationTransaction(
       directory,
+      100,
       directory,
     )
     const second = await archiveUnresolvedApplicationTransaction(
       directory,
+      100,
       directory,
     )
     expect(second).toEqual(first)
@@ -964,7 +1043,7 @@ describe('application filesystem transactions', () => {
 
     try {
       await expect(
-        archiveUnresolvedApplicationTransaction(directory, directory),
+        archiveUnresolvedApplicationTransaction(directory, 100, directory),
       ).rejects.toThrow('already using')
       await expect(
         discardPrecommitApplicationTransaction(directory, directory),
@@ -1092,13 +1171,16 @@ describe('application filesystem transactions', () => {
     await mkdir(statePath('transactions/other'))
 
     expect(
-      await archiveUnresolvedApplicationTransaction(directory, directory),
+      await archiveUnresolvedApplicationTransaction(directory, 100, directory),
     ).toBeNull()
     expect(await transactionEntries()).toEqual([])
     expect((await readdir(statePath('repair-fallback'))).sort()).toEqual([
       'other',
       'resume-test',
     ])
+    await expect(
+      archiveUnresolvedApplicationTransaction(directory, 100, directory),
+    ).resolves.toBeNull()
   })
 
   test('malformed recovery journal leaves live files and backups untouched', async () => {

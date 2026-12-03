@@ -48,6 +48,7 @@ export interface ApplicationPlanRequest {
   requestedDepotIds?: number[]
   desiredDepotIds?: number[]
   fixedDesired?: ApplicationDepotRecord[]
+  repairFallback?: boolean
   manifestTargets?: DepotManifestTarget[]
   historicalDepots?: HistoricalDepot[]
   historicalBuildId?: string
@@ -154,17 +155,15 @@ function getDesiredDepotIds(
   request: ApplicationPlanRequest,
   installedRows: InstalledDepotRow[],
 ): Set<number> {
-  // Desired selection drives reconciliation; legacy starts are additive.
-  const desiredIds =
-    request.kind === 'download'
-      ? new Set([
-          ...installedRows.map(({ depotId }) => depotId),
-          ...(request.requestedDepotIds ?? []),
-        ])
-      : new Set(request.desiredDepotIds ?? [])
   if (request.fixedDesired)
-    for (const { depotId } of request.fixedDesired) desiredIds.add(depotId)
-  return desiredIds
+    return new Set(request.fixedDesired.map(({ depotId }) => depotId))
+  // Desired selection drives reconciliation; legacy starts are additive.
+  return request.kind === 'download'
+    ? new Set([
+        ...installedRows.map(({ depotId }) => depotId),
+        ...(request.requestedDepotIds ?? []),
+      ])
+    : new Set(request.desiredDepotIds ?? [])
 }
 
 function isPureRemoval(

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import type { KalamataDatabase } from '../../../db/database.ts'
 import {
   ingestManifestFile,
+  parseManagedManifest,
   validateManagedManifest,
 } from '../../../db/manifest-files.ts'
 import {
@@ -28,10 +29,6 @@ import { GITHUB_REPOSITORIES, githubAppFile } from '../keys/github-sources.ts'
 import { HubcapArchive } from '../keys/hubcap-archive.ts'
 import type { JobContext } from '../../downloads/background-download-coordinator.ts'
 import { writeHttpTransfer } from '../../downloads/http-transfer.ts'
-import {
-  parseManifestEnvelope,
-  validateManifestEnvelope,
-} from './manifest-codec.ts'
 
 // Steam CDN manifest URLs require a code obtained from this external compatibility service.
 const REQUEST_CODE_SOURCES = [
@@ -425,10 +422,12 @@ export class ManifestAcquisitionService {
     context?: JobContext,
   ): Promise<AcquiredManifest> {
     try {
-      validateManifestEnvelope(
-        parseManifestEnvelope(contents),
+      const keyText = this.database.getDepotKey(request.depotId)
+      parseManagedManifest(
+        contents,
         request.depotId,
         request.manifestId,
+        keyText === null ? undefined : depotKeyFromHex(keyText),
       )
     } catch (error) {
       throw new InvalidManifestError(

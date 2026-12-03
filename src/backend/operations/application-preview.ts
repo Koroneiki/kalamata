@@ -94,7 +94,9 @@ function estimatedStagedFiles(
     const reusableInPlace =
       previous &&
       !isDirectory(previous.file) &&
-      (isUserConfig(entry.file) || sameFileContent(previous.file, entry.file))
+      (isUserConfig(entry.file) ||
+        (!isConfigFile(previous.file) &&
+          sameFileContent(previous.file, entry.file)))
     return !reusableInPlace
   })
 }

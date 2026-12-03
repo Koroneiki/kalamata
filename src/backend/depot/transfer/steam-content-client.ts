@@ -6,17 +6,19 @@ import {
   contentServerVhost,
   downloadChunkData,
 } from './chunk-http.ts'
-import { DecompressPool } from './decompress-pool.ts'
+import { processChunkData } from './chunk-codec.ts'
 import type { SteamContentUser } from '../../steam/types.ts'
 import { ChunkNetworkDiagnostics } from '../../shared/chunk-network-diagnostics.ts'
 
 export class SteamContentClient implements ChunkClient {
-  #decompressPool: DecompressPool | undefined
-  readonly #cachedTokens = new Map<string, Promise<string>>()
+  readonly #pendingTokens = new Map<string, Promise<string>>()
   readonly #tokenRequiredHosts = new Set<string>()
 
   constructor(
-    private readonly user: SteamContentUser,
+    private readonly user: Pick<
+      SteamContentUser,
+      'getContentServers' | 'getCDNAuthToken'
+    >,
     private readonly depotKey: Buffer,
     private readonly network = new ChunkNetworkDiagnostics(),
   ) {}
@@ -54,10 +56,12 @@ export class SteamContentClient implements ChunkClient {
       if (!(error instanceof HttpStatusError) || error.statusCode !== 403)
         throw error
       this.#tokenRequiredHosts.add(tokenCacheKey)
-      token = await abortable(
-        this.#getToken(appId, depotId, hostname, token),
+      const refreshed = await abortable(
+        this.#getToken(appId, depotId, hostname),
         signal,
       )
+      if (refreshed === token) throw error
+      token = refreshed
       location = buildChunkUrl(server, depotId, chunkSha1, token)
       encrypted = await downloadChunkData(
         location.url,
@@ -66,11 +70,11 @@ export class SteamContentClient implements ChunkClient {
         this.network.fetch,
       )
     }
-    this.#decompressPool ??= new DecompressPool(this.depotKey)
     const networkBytes = encrypted.length
     return {
-      chunk: await this.#decompressPool.process(
+      chunk: await processChunkData(
         encrypted,
+        this.depotKey,
         chunkSha1,
         expectedSize,
         signal,
@@ -80,36 +84,20 @@ export class SteamContentClient implements ChunkClient {
   }
 
   dispose(): void {
-    this.#decompressPool?.dispose()
     this.network.flush()
   }
 
-  async #getToken(
-    appId: number,
-    depotId: number,
-    hostname: string,
-    staleToken?: string,
-  ): Promise<string> {
+  #getToken(appId: number, depotId: number, hostname: string): Promise<string> {
     const cacheKey = `${depotId}_${hostname}`
-    let token = this.#cachedTokens.get(cacheKey)
-    if (token && staleToken !== undefined) {
-      if ((await token) !== staleToken) return token
-      if (this.#cachedTokens.get(cacheKey) === token)
-        this.#cachedTokens.delete(cacheKey)
-      token = undefined
-    }
-    if (!token) {
-      const requestedToken = this.user
-        .getCDNAuthToken(appId, depotId, hostname)
-        .then((result) => result.token)
-        .catch((error) => {
-          if (this.#cachedTokens.get(cacheKey) === requestedToken)
-            this.#cachedTokens.delete(cacheKey)
-          throw error
-        })
-      token = requestedToken
-      this.#cachedTokens.set(cacheKey, token)
-    }
+    const pending = this.#pendingTokens.get(cacheKey)
+    if (pending) return pending
+    // steam-user caches tokens with their expiration; only coalesce concurrent
+    // requests here so later chunks never bypass that expiration check.
+    const token = this.user
+      .getCDNAuthToken(appId, depotId, hostname)
+      .then((result) => result.token)
+      .finally(() => this.#pendingTokens.delete(cacheKey))
+    this.#pendingTokens.set(cacheKey, token)
     return token
   }
 }

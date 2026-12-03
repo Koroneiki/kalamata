@@ -50,7 +50,11 @@ export async function classifyLocalEntry(
     path,
     info,
     entry,
-    kind === 'repair' ? undefined : previous,
+    // A previous config file may contain user edits even when its manifest
+    // template matches the new version byte for byte.
+    kind === 'repair' || (previous && isConfigFile(previous.file))
+      ? undefined
+      : previous,
     signal,
   )
 }

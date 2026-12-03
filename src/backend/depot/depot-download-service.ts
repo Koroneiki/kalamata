@@ -43,65 +43,53 @@ export class DepotDownloadService {
     options: ReconcileApplicationOptions,
   ): Promise<ApplicationTransactionResult> {
     validateApplicationOptions(options)
-    let result: ApplicationTransactionResult
-    {
-      options.signal?.throwIfAborted()
-
-      const clients: LazySteamContentClient[] = []
-      const network = new ChunkNetworkDiagnostics(
-        options.appId,
-        undefined,
-        undefined,
-        (urls) => options.onEvent?.({ type: 'content-servers', urls }),
-      )
-      const controller = new AbortController()
-      const onAbort = () =>
-        controller.abort(
-          options.signal?.reason ??
-            new DOMException('Application operation aborted', 'AbortError'),
-        )
-      if (options.signal?.aborted) onAbort()
-      else options.signal?.addEventListener('abort', onAbort, { once: true })
-      const removeDisconnectListener = this.session.onDisconnect((error) =>
-        controller.abort(
-          new ApplicationTransactionError(
-            'steam',
-            'Steam disconnected during the application operation',
-            { cause: error },
-          ),
+    options.signal?.throwIfAborted()
+    const network = new ChunkNetworkDiagnostics(
+      options.appId,
+      undefined,
+      undefined,
+      (urls) => options.onEvent?.({ type: 'content-servers', urls }),
+    )
+    const controller = new AbortController()
+    const onAbort = () => controller.abort(options.signal?.reason)
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+    const removeDisconnectListener = this.session.onDisconnect((error) =>
+      controller.abort(
+        new ApplicationTransactionError(
+          'steam',
+          'Steam disconnected during the application operation',
+          { cause: error },
         ),
-      )
-      try {
-        const desiredDepots: DesiredApplicationDepot[] =
-          options.desiredDepots.map((depot) => {
-            const client = new LazySteamContentClient(
-              this.session,
-              depot.depotKey,
-              controller.signal,
-              network,
-            )
-            clients.push(client)
-            return { ...depot, client }
-          })
-        const transactionOptions: RunApplicationTransactionOptions = {
-          dataRoot: options.dataRoot,
-          kind: options.kind,
-          appId: options.appId,
-          outputDirectory: options.outputDirectory,
-          installedDepots: options.installedDepots,
-          desiredDepots,
-          signal: controller.signal,
-          reconcile: options.reconcile,
-        }
-        if (options.onEvent) transactionOptions.onEvent = options.onEvent
-        result = await recoverAndRunApplicationTransaction(transactionOptions)
-      } finally {
-        removeDisconnectListener()
-        options.signal?.removeEventListener('abort', onAbort)
-        await Promise.all(clients.map((client) => client.dispose()))
+      ),
+    )
+    try {
+      const desiredDepots: DesiredApplicationDepot[] =
+        options.desiredDepots.map((depot) => ({
+          ...depot,
+          client: new LazySteamContentClient(
+            this.session,
+            depot.depotKey,
+            controller.signal,
+            network,
+          ),
+        }))
+      const transactionOptions: RunApplicationTransactionOptions = {
+        dataRoot: options.dataRoot,
+        kind: options.kind,
+        appId: options.appId,
+        outputDirectory: options.outputDirectory,
+        installedDepots: options.installedDepots,
+        desiredDepots,
+        signal: controller.signal,
+        reconcile: options.reconcile,
       }
+      if (options.onEvent) transactionOptions.onEvent = options.onEvent
+      return await recoverAndRunApplicationTransaction(transactionOptions)
+    } finally {
+      removeDisconnectListener()
+      options.signal?.removeEventListener('abort', onAbort)
+      network.flush()
     }
-    return result
   }
 }
 
@@ -135,15 +123,6 @@ class LazySteamContentClient implements ChunkClient {
       signal,
       expectedSize,
     )
-  }
-
-  async dispose(): Promise<void> {
-    const client = await this.#client?.catch(() => undefined)
-    try {
-      client?.dispose()
-    } catch {
-      // Cleanup must not replace the operation result exposed to the queue.
-    }
   }
 
   private getClient(): Promise<SteamContentClient> {

@@ -238,9 +238,11 @@ async function fetchChunk(
   const resources = uniqueResources(destinations)
   for (const resource of resources) {
     throwIfAborted(signal)
+    const state = contentServerPool(resource, signal, serverPools)
+    const current = state.current
     let pool: ContentServerSelector | null
     try {
-      pool = await contentServerPool(resource, signal, serverPools)
+      pool = await abortable(current, signal)
     } catch (error) {
       throwIfAborted(signal)
       lastError = new ApplicationTransactionError(
@@ -262,11 +264,11 @@ async function fetchChunk(
     lastError = fetched.error
     if (!canRefreshContentServers(lastError)) continue
     try {
-      const refreshedPool = await contentServerPool(
+      const refreshedPool = await refreshContentServers(
+        state,
+        current,
         resource,
         signal,
-        serverPools,
-        true,
       )
       if (!refreshedPool) continue
       const refreshed = await fetchFromResource(
@@ -296,34 +298,52 @@ interface ChunkResource {
 }
 
 interface ContentServerPoolState {
-  initial?: Promise<ContentServerSelector | null>
+  current: Promise<ContentServerSelector | null>
   refreshed?: Promise<ContentServerSelector | null>
 }
 
-async function contentServerPool(
+async function refreshContentServers(
+  state: ContentServerPoolState,
+  exhausted: ContentServerPoolState['current'],
+  resource: ChunkResource,
+  signal: AbortSignal,
+): Promise<ContentServerSelector | null> {
+  if (exhausted === state.refreshed) return null
+  // Share one refresh across in-flight chunks. Later chunks should start
+  // with the working list rather than probing the exhausted list again.
+  if (!state.refreshed) {
+    const refreshed = requestContentServers(resource, signal).then((pool) => {
+      if (pool) state.current = refreshed
+      return pool
+    })
+    state.refreshed = refreshed
+  }
+  return abortable(state.refreshed, signal)
+}
+
+function contentServerPool(
   resource: ChunkResource,
   signal: AbortSignal,
   serverPools: Map<string, ContentServerPoolState>,
-  refresh = false,
-): Promise<ContentServerSelector | null> {
+): ContentServerPoolState {
   const cacheKey = `${resource.appId}:${resource.depot.depotId}`
   let state = serverPools.get(cacheKey)
   if (!state) {
-    state = {}
+    state = { current: requestContentServers(resource, signal) }
     serverPools.set(cacheKey, state)
   }
-  let request = refresh ? state.refreshed : state.initial
-  if (!request) {
-    request = abortable(
-      resource.depot.client.getContentServers(resource.appId),
-      signal,
-    ).then(({ servers }) =>
-      servers.length > 0 ? new ContentServerSelector(servers) : null,
-    )
-    if (refresh) state.refreshed = request
-    else state.initial = request
-  }
-  return abortable(request, signal)
+  return state
+}
+
+async function requestContentServers(
+  resource: ChunkResource,
+  signal: AbortSignal,
+): Promise<ContentServerSelector | null> {
+  const { servers } = await abortable(
+    resource.depot.client.getContentServers(resource.appId),
+    signal,
+  )
+  return servers.length > 0 ? new ContentServerSelector(servers) : null
 }
 
 function canRefreshContentServers(error: Error | undefined): boolean {
@@ -342,6 +362,7 @@ async function fetchFromResource(
   signal: AbortSignal,
 ): Promise<DownloadedChunk | { error: Error | undefined }> {
   let lastError: Error | undefined
+  let retryableError: Error | undefined
   const attempted = new Set<ContentServer>()
   for (let attempt = 0; attempt < pool.attemptsPerChunk; attempt++) {
     throwIfAborted(signal)
@@ -374,10 +395,11 @@ async function fetchFromResource(
         error instanceof Error
           ? error
           : new Error('Content server failed', { cause: error })
+      if (canRefreshContentServers(lastError)) retryableError = lastError
       pool.returnBrokenConnection(server)
     }
   }
-  return { error: lastError }
+  return { error: retryableError ?? lastError }
 }
 
 async function downloadFromServer(
