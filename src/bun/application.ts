@@ -1,6 +1,7 @@
 import Electrobun, {
   BrowserView,
   BrowserWindow,
+  BuildConfig,
   Updater,
   Utils,
 } from 'electrobun/main'
@@ -52,7 +53,8 @@ diagnostics.info({
 })
 
 async function getMainViewUrl(): Promise<string> {
-  if ((await Updater.getLocalInfo()).channel === 'dev') {
+  // The main window must open even when the native updater cannot initialize.
+  if ((await BuildConfig.get()).channel === 'dev') {
     try {
       await fetch(DEV_SERVER_URL, { method: 'HEAD' })
       return DEV_SERVER_URL

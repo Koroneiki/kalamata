@@ -601,7 +601,7 @@ function throwTransactionFailure(
   if (filesystemErrorCode(failure.cause) === 'ENOSPC')
     throw new ApplicationTransactionError(
       'insufficient-space',
-      'Insufficient space while staging application',
+      'Insufficient disk space for the application transaction',
       { cause: failure.cause },
     )
   throw new ApplicationTransactionError(
