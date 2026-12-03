@@ -1,6 +1,7 @@
 import type { SteamSession } from './steam-session.ts'
 import type { ProductInfo, ProductInfoResult } from './types.ts'
 import { StoreBrowseClient } from './store-browse-client.ts'
+import { parseSteamIds } from './steam-ids.ts'
 import type SteamUser from 'steam-user'
 import { z } from 'zod'
 import { steamIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
@@ -36,7 +37,7 @@ class ProductBatch<T> {
       ids: number[],
       fresh: boolean,
       epoch: number,
-    ) => Promise<Map<number, T>>,
+    ) => Promise<Map<number, T | Error>>,
     private readonly currentEpoch: () => number,
   ) {}
 
@@ -85,7 +86,8 @@ class ProductBatch<T> {
               if (pending.get(appId) === requests.get(appId))
                 pending.delete(appId)
               const result = results.get(appId)
-              if (result) handlers.resolve(result)
+              if (result instanceof Error) handlers.reject(result)
+              else if (result) handlers.resolve(result)
               else
                 handlers.reject(
                   new Error(
@@ -113,7 +115,7 @@ export class ProductInfoService {
   private readonly baseExpires = new Map<number, number>()
   private readonly enrichedExpires = new Map<number, number>()
   private readonly baseRequestVersion = new Map<number, number>()
-  private readonly baseBatch = new ProductBatch(
+  private readonly baseBatch = new ProductBatch<ProductInfo>(
     (ids: number[], _fresh: boolean, epoch: number) =>
       this.fetchBaseBatch(ids, epoch),
     () => this.epoch,
@@ -176,10 +178,26 @@ export class ProductInfoService {
     return this.baseBatch.request(appId, fresh)
   }
 
+  async getListedDlcInfo(product: ProductInfo, linkedAppIds: number[]) {
+    const listedDlcAppIds = [
+      ...new Set([...directDlcAppIds(product), ...linkedAppIds]),
+    ]
+    // Settings generation needs published names, independent of store/package grants.
+    const failedDlcAppIds: number[] = []
+    const dlcProducts = await this.getDlcProducts(
+      listedDlcAppIds,
+      false,
+      (id) => {
+        failedDlcAppIds.push(id)
+      },
+    )
+    return { listedDlcAppIds, dlcProducts, failedDlcAppIds }
+  }
+
   private async fetchBaseBatch(
     appIds: number[],
     epoch: number,
-  ): Promise<Map<number, ProductInfo>> {
+  ): Promise<Map<number, ProductInfo | Error>> {
     const versions = new Map(
       appIds.map((id) => {
         const version = (this.baseRequestVersion.get(id) ?? 0) + 1
@@ -189,10 +207,11 @@ export class ProductInfoService {
     )
     const client = await this.session.getClient()
     const result = await client.getProductInfo(appIds, [], true)
-    const products = new Map<number, ProductInfo>()
+    const products = new Map<number, ProductInfo | Error>()
     for (const id of appIds) {
-      const product = validProductInfo(result, id)
-      if (!product) continue
+      const product = readProductInfo(result, id)
+      products.set(id, product)
+      if (product instanceof Error) continue
       const previous = this.base.get(id)
       if (
         epoch === this.epoch &&
@@ -203,7 +222,6 @@ export class ProductInfoService {
         this.base.set(id, product)
         this.baseExpires.set(id, Date.now() + PRODUCT_REUSE_MS)
       }
-      products.set(id, product)
     }
     return products
   }
@@ -336,9 +354,15 @@ export class ProductInfoService {
   private async getDlcProducts(
     appIds: number[],
     fresh: boolean,
+    reportFailure?: (appId: number) => void,
   ): Promise<ProductInfo[]> {
     const products = await Promise.all(
-      appIds.map((id) => this.getProductInfo(id, fresh).catch(() => null)),
+      appIds.map((id) =>
+        this.getProductInfo(id, fresh).catch(() => {
+          reportFailure?.(id)
+          return null
+        }),
+      ),
     )
     // DLC enrichment must not make otherwise valid base metadata unusable.
     return products.filter(
@@ -525,53 +549,29 @@ function linkedDlcDepots(product: ProductInfo): Map<number, Set<number>> {
 
 function productDepotIds(product: ProductInfo): number[] {
   const depots = productAppInfoSchema.parse(product.appinfo).depots
-  return Object.keys(depots ?? {}).flatMap((rawDepotId) => {
-    const depotId = steamIdStringSchema.safeParse(rawDepotId)
-    return depotId.success ? [depotId.data] : []
-  })
+  return parseSteamIds(Object.keys(depots ?? {}))
 }
 
-function requiredProductInfo(
+function readProductInfo(
   result: SteamUser.ProductInfo,
   appId: number,
-): ProductInfo {
-  if (result.unknownApps.includes(appId)) {
-    throw new Error(`Steam app ${appId} does not exist`)
-  }
+): ProductInfo | Error {
   const product = result.apps[appId]
-  if (!product) {
-    throw new Error(`Steam returned no product information for app ${appId}`)
+  if (!product || result.unknownApps.includes(appId)) {
+    return new Error(`Steam returned no product information for app ${appId}`)
   }
-  return productInfo(appId, product)
-}
-
-function validProductInfo(
-  result: SteamUser.ProductInfo,
-  appId: number,
-): ProductInfo | null {
   try {
-    return requiredProductInfo(result, appId)
-  } catch {
-    return null
+    return productInfo(appId, product)
+  } catch (error) {
+    return asError(error)
   }
 }
 
 function directDlcAppIds(product: ProductInfo): number[] {
   const parsed = dlcListSchema.safeParse(product.appinfo)
   if (!parsed.success || !parsed.data.extended?.listofdlc) return []
-  const listOfDlc = parsed.data.extended.listofdlc
-
-  const result: number[] = []
-  const seen = new Set<number>()
-  for (const value of listOfDlc.split(',')) {
-    const trimmed = value.trim()
-    const parsedAppId = steamIdStringSchema.safeParse(trimmed)
-    if (!parsedAppId.success || seen.has(parsedAppId.data)) continue
-    const appId = parsedAppId.data
-    seen.add(appId)
-    result.push(appId)
-  }
-  return result
+  const ids = parsed.data.extended.listofdlc.split(',').map((id) => id.trim())
+  return [...new Set(parseSteamIds(ids))]
 }
 
 const dlcListSchema = z.looseObject({

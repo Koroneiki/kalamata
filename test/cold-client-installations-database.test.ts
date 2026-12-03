@@ -20,8 +20,6 @@ const installation: ColdClientInstallation = {
   launchArguments: '-windowed',
   launchArgumentSource: '0',
   gbeAssetId: 100,
-  gseAssetId: 200,
-  generatedDepotFingerprint: 'a'.repeat(64),
   managedCoreFiles: [
     'steamclient_loader_x64.exe',
     'extra_dlls/steam_overlay64.dll',
@@ -60,7 +58,7 @@ describe('ColdClient installation storage', () => {
 
     const replaced = {
       ...installation,
-      gseAssetId: 201,
+      gbeAssetId: 101,
       managedCoreFiles: ['steamclient_loader_x64.exe'],
       configuredAt: 2000,
     }
@@ -71,19 +69,13 @@ describe('ColdClient installation storage', () => {
     expect(db.getColdClientInstallation(installation.appId)).toBeNull()
   })
 
-  test('reads cleanup metadata after a newer schema drops the GSE fields', async () => {
+  test('reads referenced GBE assets and detects ColdClient installations', async () => {
     const db = await openDatabase()
     db.addLibraryEntry(installation.appId)
     db.replaceColdClientInstallation(installation)
     db.addLibraryEntry(11)
     db.replaceColdClientInstallation({ ...installation, appId: 11 })
     db.addLibraryEntry(12)
-    db.sqlite.exec(`
-      CREATE TABLE newer_cold_client_installations AS
-        SELECT app_id, gbe_asset_id FROM cold_client_installations;
-      DROP TABLE cold_client_installations;
-      ALTER TABLE newer_cold_client_installations RENAME TO cold_client_installations;
-    `)
 
     expect(db.getReferencedGbeAssetIds()).toEqual(
       new Set([installation.gbeAssetId]),
@@ -182,7 +174,7 @@ describe('ColdClient installation storage', () => {
     const db = await openDatabase()
     db.addLibraryEntry(installation.appId)
     const insert = db.sqlite.query(
-      'INSERT INTO cold_client_installations (app_id, loader_architecture, executable_relative_path, steam_api_relative_path, launch_arguments, launch_argument_source, gbe_asset_id, gse_asset_id, generated_depot_fingerprint, managed_core_files, configured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO cold_client_installations (app_id, loader_architecture, executable_relative_path, steam_api_relative_path, launch_arguments, launch_argument_source, gbe_asset_id, managed_core_files, configured_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
     const values = [
       installation.appId,
@@ -192,15 +184,13 @@ describe('ColdClient installation storage', () => {
       installation.launchArguments,
       installation.launchArgumentSource,
       installation.gbeAssetId,
-      installation.gseAssetId,
-      installation.generatedDepotFingerprint,
       JSON.stringify(installation.managedCoreFiles),
       installation.configuredAt,
     ] as const
 
     expect(() => insert.run(...values.toSpliced(1, 1, 'arm64'))).toThrow()
-    expect(() => insert.run(...values.toSpliced(8, 1, 'bad'))).toThrow()
-    expect(() => insert.run(...values.toSpliced(9, 1, '{}'))).toThrow()
+    expect(() => insert.run(...values.toSpliced(6, 1, 0))).toThrow()
+    expect(() => insert.run(...values.toSpliced(7, 1, '{}'))).toThrow()
     expect(() =>
       insert.run(...values.toSpliced(1, 1, 'x86').toSpliced(3, 1, null)),
     ).toThrow()

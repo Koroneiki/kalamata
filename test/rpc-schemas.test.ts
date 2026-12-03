@@ -50,9 +50,9 @@ test('only allows HTTP(S) URLs for external links', () => {
 test('validates ColdClient dependency requests and secret-free status', () => {
   expect(
     parseRpcRequest('updateColdClientDependencies', {
-      dependencyIds: ['gbe', 'gse'],
+      dependencyIds: ['gbe', '7zip'],
     }),
-  ).toEqual({ dependencyIds: ['gbe', 'gse'] })
+  ).toEqual({ dependencyIds: ['gbe', '7zip'] })
   expect(() =>
     parseRpcRequest('updateColdClientDependencies', {
       dependencyIds: ['gbe', 'gbe'],
@@ -66,7 +66,7 @@ test('validates ColdClient dependency requests and secret-free status', () => {
 
   const status = {
     supported: true,
-    dependencies: (['7zip', 'gbe', 'gse'] as const).map((dependencyId) => ({
+    dependencies: (['7zip', 'gbe'] as const).map((dependencyId) => ({
       dependencyId,
       status: 'missing' as const,
       currentAssetId: null,
@@ -76,13 +76,24 @@ test('validates ColdClient dependency requests and secret-free status', () => {
       error: null,
     })),
     lastCheckedAt: null,
-    loginFileExists: false,
-    loginDirectory:
-      'C:/user-data/coldclient/dependencies/gse/1/generate_emu_config',
   }
   expect(rpcResponseSchemas.getColdClientDependencies.parse(status)).toEqual(
     status,
   )
+  const unsupported = {
+    supported: false,
+    dependencies: [],
+    lastCheckedAt: null,
+  }
+  expect(
+    rpcResponseSchemas.getColdClientDependencies.parse(unsupported),
+  ).toEqual(unsupported)
+  expect(() =>
+    rpcResponseSchemas.getColdClientDependencies.parse({
+      ...status,
+      dependencies: [],
+    }),
+  ).toThrow()
   expect(() =>
     rpcResponseSchemas.getColdClientDependencies.parse({
       ...status,
@@ -117,7 +128,6 @@ test('validates ColdClient setup inspection drafts', () => {
     warnings: [],
     existingColdClient: false,
     gbe: { assetId: 201, tag: 'gbe-one' },
-    gse: { assetId: 301, tag: 'gse-one' },
   } satisfies ColdClientSetupDraft
 
   expect(rpcResponseSchemas.inspectColdClientSetup.parse(draft)).toEqual(draft)
@@ -144,7 +154,6 @@ test('validates reviewed ColdClient setup and app status', () => {
     launchArguments: '-windowed',
     launchArgumentSource: '0',
     gbeAssetId: 201,
-    gseAssetId: 301,
   } as const
   expect(parseRpcRequest('configureColdClient', request)).toEqual(request)
   expect(parseRpcRequest('updateColdClientCore', { appId: 10 })).toEqual({
@@ -170,29 +179,20 @@ test('validates reviewed ColdClient setup and app status', () => {
     rpcResponseSchemas.getColdClientStatus.parse({
       status: 'configured',
       coreUpdateAvailable: false,
-      recommendationReasons: ['depots-changed'],
       installedGbeTag: 'gbe-v1',
       availableGbeTag: 'gbe-v1',
-      installedGseTag: 'gse-v1',
-      availableGseTag: 'gse-v2',
       lastConfiguredAt: 1000,
     }),
   ).toMatchObject({ status: 'configured' })
   expect(
     rpcResponseSchemas.configureColdClient.parse({
-      status: {
-        status: 'configured',
-        coreUpdateAvailable: false,
-        recommendationReasons: [],
-        installedGbeTag: 'gbe-v1',
-        availableGbeTag: 'gbe-v1',
-        installedGseTag: 'gse-v1',
-        availableGseTag: 'gse-v1',
-        lastConfiguredAt: 1000,
-      },
-      warnings: ['achievement-images-incomplete'],
+      status: 'configured',
+      coreUpdateAvailable: false,
+      installedGbeTag: 'gbe-v1',
+      availableGbeTag: 'gbe-v1',
+      lastConfiguredAt: 1000,
     }),
-  ).toMatchObject({ warnings: ['achievement-images-incomplete'] })
+  ).toMatchObject({ status: 'configured' })
   expect(
     rpcResponseSchemas.updateColdClientCore.parse({
       status: 'not-configured',
@@ -208,7 +208,7 @@ test('validates secret-free ColdClient operation snapshots', () => {
     status: 'active',
     appId: 10,
     kind: 'setup',
-    phase: 'waiting-for-generator',
+    phase: 'building',
     cancellable: true,
   } as const
 

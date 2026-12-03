@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { useMutation, useQueryCache } from '@pinia/colada'
 import {
-  Check,
   Download,
   ExternalLink,
   FolderOpen,
   LoaderCircle,
   RefreshCw,
   Trash2,
-  X,
 } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 
@@ -23,11 +21,11 @@ import {
 } from '@/api/application-update'
 import {
   checkColdClientDependencyUpdates,
-  openColdClientLoginDirectory,
   removeColdClientDependency,
   updateColdClientDependencies,
 } from '@/api/cold-client'
 import SettingsCheckboxRow from '@/components/forms/SettingsCheckboxRow.vue'
+import SteamStatsSignInPanel from '@/components/forms/SteamStatsSignInPanel.vue'
 import ChangelogButton from '@/components/shared/ChangelogButton.vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -35,11 +33,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import {
   applicationUpdateQueryKey,
   hubcapUsageQueryKey,
@@ -108,9 +101,6 @@ const updateColdClientMutation = useMutation({
 const removeColdClientMutation = useMutation({
   mutation: removeColdClientDependency,
 })
-const openLoginFolderMutation = useMutation({
-  mutation: openColdClientLoginDirectory,
-})
 const mutationError = ref('')
 const coldClientMutationError = ref('')
 const applicationUpdateMutationError = ref('')
@@ -144,7 +134,6 @@ const errorMessage = computed(
 const dependencyLabels = {
   '7zip': '7-Zip extractor',
   gbe: 'GBE Fork',
-  gse: 'GSE Tools',
 } satisfies Record<ColdClientDependencyId, string>
 const applicationDownloadBusy = computed(() =>
   downloads.jobs.some(
@@ -164,8 +153,7 @@ const coldClientBusy = computed(
   () =>
     checkColdClientMutation.isLoading.value ||
     updateColdClientMutation.isLoading.value ||
-    removeColdClientMutation.isLoading.value ||
-    openLoginFolderMutation.isLoading.value,
+    removeColdClientMutation.isLoading.value,
 )
 const hubcapUsageText = computed(() => {
   if (!settings.value?.hubcapApiKey) return 'No key configured'
@@ -362,16 +350,6 @@ async function removeDependency(dependencyId: ColdClientDependencyId) {
   }
 }
 
-async function openColdClientLoginFolder() {
-  coldClientMutationError.value = ''
-  try {
-    await openLoginFolderMutation.mutateAsync()
-  } catch (error) {
-    coldClientMutationError.value =
-      error instanceof Error ? error.message : String(error)
-  }
-}
-
 async function installUpdate() {
   applicationUpdateMutationError.value = ''
   try {
@@ -498,6 +476,8 @@ async function checkApplicationUpdateAgain() {
       />
     </section>
 
+    <SteamStatsSignInPanel v-if="coldClientDependencies?.supported" />
+
     <section
       class="border-border bg-card mt-6 overflow-hidden rounded-xl border"
       :aria-busy="coldClientPending || coldClientBusy"
@@ -508,7 +488,7 @@ async function checkApplicationUpdateAgain() {
 
       <div v-if="coldClientPending" class="border-border border-t p-4 sm:p-5">
         <div class="space-y-3" aria-label="Loading ColdClient dependencies">
-          <Skeleton v-for="index in 3" :key="index" class="h-10 w-full" />
+          <Skeleton v-for="index in 2" :key="index" class="h-10 w-full" />
         </div>
       </div>
 
@@ -527,42 +507,9 @@ async function checkApplicationUpdateAgain() {
             class="flex min-w-0 flex-wrap items-start justify-between gap-3 px-4 py-3 sm:flex-nowrap sm:px-5"
           >
             <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2">
-                <p class="text-sm font-medium">
-                  {{ dependencyLabels[item.dependencyId] }}
-                </p>
-                <Tooltip v-if="item.dependencyId === 'gse'">
-                  <TooltipTrigger as-child>
-                    <Badge
-                      as="span"
-                      role="img"
-                      tabindex="0"
-                      :variant="
-                        coldClientDependencies.loginFileExists
-                          ? 'secondary'
-                          : 'destructive'
-                      "
-                      class="gap-1"
-                      :aria-label="
-                        coldClientDependencies.loginFileExists
-                          ? 'GSE Tools login file present'
-                          : 'GSE Tools login file missing'
-                      "
-                    >
-                      <Check
-                        v-if="coldClientDependencies.loginFileExists"
-                        class="size-3"
-                        aria-hidden="true"
-                      />
-                      <X v-else class="size-3" aria-hidden="true" />
-                      Login
-                    </Badge>
-                  </TooltipTrigger>
-                  <TooltipContent>
-                    Indicates whether my_login.txt is present.
-                  </TooltipContent>
-                </Tooltip>
-              </div>
+              <p class="text-sm font-medium">
+                {{ dependencyLabels[item.dependencyId] }}
+              </p>
               <p
                 class="text-muted-foreground mt-0.5 truncate text-xs tabular-nums"
               >
@@ -573,18 +520,6 @@ async function checkApplicationUpdateAgain() {
               </p>
             </div>
             <div class="ml-auto flex shrink-0 items-center gap-2">
-              <Button
-                v-if="item.dependencyId === 'gse'"
-                variant="outline"
-                size="sm"
-                :disabled="
-                  !coldClientDependencies.loginDirectory || coldClientBusy
-                "
-                @click="openColdClientLoginFolder"
-              >
-                <FolderOpen aria-hidden="true" />
-                Open Folder
-              </Button>
               <Badge
                 :variant="
                   item.status === 'check-failed' ? 'destructive' : 'secondary'

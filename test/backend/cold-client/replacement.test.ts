@@ -28,8 +28,6 @@ const previous: ColdClientInstallation = {
   launchArguments: '',
   launchArgumentSource: null,
   gbeAssetId: 100,
-  gseAssetId: 200,
-  generatedDepotFingerprint: 'a'.repeat(64),
   managedCoreFiles: ['old.dll'],
   configuredAt: 1000,
 }
@@ -37,8 +35,6 @@ const target: ColdClientInstallation = {
   ...previous,
   executableRelativePath: 'new.exe',
   gbeAssetId: 101,
-  gseAssetId: 201,
-  generatedDepotFingerprint: 'b'.repeat(64),
   managedCoreFiles: ['new.dll'],
   configuredAt: 2000,
 }
@@ -110,32 +106,6 @@ describe('ColdClient setup replacement', () => {
   })
 })
 
-test('configuration replacement records regeneration for the full directory', async () => {
-  const fixture = await createFixture()
-  const regenerationStaging = join(
-    fixture.installRoot,
-    '.Kalamata-coldclient-regeneration-staging-test',
-  )
-  await rename(fixture.staging, regenerationStaging)
-  const database = new FakeDatabase(previous)
-  const replacement = new ColdClientReplacementService(database)
-
-  await replacement.replaceConfiguration({
-    installRoot: fixture.installRoot,
-    stagingDirectory: regenerationStaging,
-    previousInstallation: previous,
-    targetInstallation: target,
-    validateLive: async (live) => {
-      expect(await readFile(join(live, 'state.txt'), 'utf8')).toBe('new')
-    },
-  })
-
-  expect(database.current).toEqual(target)
-  await expect(
-    access(replacementJournalPath(fixture.installRoot, root!)),
-  ).rejects.toThrow()
-})
-
 describe('ColdClient core replacement', () => {
   test('replaces managed files and preserves configuration and custom files', async () => {
     const fixture = await createCoreFixture()
@@ -192,6 +162,31 @@ describe('ColdClient core replacement', () => {
 })
 
 describe('ColdClient replacement recovery', () => {
+  test('restores an existing directory when setup stopped between renames', async () => {
+    const fixture = await createFixture()
+    const live = join(fixture.installRoot, '_ColdClient')
+    const backup = '.Kalamata-coldclient-backup-test'
+    await mkdir(join(live, 'steam_settings'))
+    await writeFile(join(live, 'steam_settings', 'steam_appid.txt'), '10')
+    await rename(live, join(fixture.installRoot, backup))
+    await writeJournal(fixture.installRoot, backup, {
+      filesystemChanged: false,
+    })
+    const replacement = new ColdClientReplacementService(
+      new FakeDatabase(previous),
+    )
+
+    expect(
+      await replacement.recover(fixture.installRoot, 10, async () => {}),
+    ).toEqual({
+      status: 'recovered',
+      direction: 'rollback',
+    })
+    expect(
+      await readFile(join(live, 'steam_settings', 'steam_appid.txt'), 'utf8'),
+    ).toBe('10')
+  })
+
   test('rolls back the filesystem while SQLite has the previous record', async () => {
     const fixture = await createFixture()
     const backup = '.Kalamata-coldclient-backup-test'
@@ -580,8 +575,16 @@ async function writeSettingsJournal(
       kind: 'regenerate',
       appId: 10,
       installRoot,
-      previousInstallation: previous,
-      targetInstallation: target,
+      previousInstallation: {
+        ...previous,
+        gseAssetId: 200,
+        generatedDepotFingerprint: 'a'.repeat(64),
+      },
+      targetInstallation: {
+        ...target,
+        gseAssetId: 201,
+        generatedDepotFingerprint: 'b'.repeat(64),
+      },
       liveRelativePath: '_ColdClient/steam_settings',
       stagingRelativePath: '.Kalamata-coldclient-settings-staging-test',
       backupRelativePath: backup,

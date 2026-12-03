@@ -9,7 +9,6 @@ import type {
 
 const titles: Record<ColdClientOperationKind, string> = {
   setup: 'ColdClient setup',
-  regenerate: 'ColdClient regeneration',
   'update-core': 'ColdClient core update',
   remove: 'ColdClient removal',
 }

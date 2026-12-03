@@ -143,7 +143,7 @@ export class SteamSession {
   }
 }
 
-async function createSteamUser(): Promise<SteamContentUser> {
+export async function createSteamUser(): Promise<SteamContentUser> {
   // Although VZip uses @napi-rs/lzma, importing steam-user still eagerly loads its
   // lzma@2.3.2 fallback. Under Bun that overwrites onmessage and prevents process exit.
   const previousOnMessage = globalThis.onmessage

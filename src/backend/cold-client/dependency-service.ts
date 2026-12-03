@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
   access,
-  copyFile,
   mkdir,
   open,
   readFile,
@@ -29,6 +28,8 @@ import {
   artifactDescriptorSchema,
   dependencyMetadataSchema,
   emptyDependencyMetadata,
+  gbeSettingsExampleFiles,
+  gbeSettingsExamplesPath,
   githubReleaseSchema,
   parseRemoteArtifact,
 } from './dependency-schema.ts'
@@ -89,17 +90,9 @@ const definitions = {
       'release/steamclient_experimental/extra_dlls/steamclient_extra_x86.dll',
       'release/steamclient_experimental/extra_dlls/steamclient_extra_x64.dll',
       'release/tools/generate_interfaces/generate_interfaces_x64.exe',
-    ],
-  },
-  gse: {
-    dependencyId: 'gse',
-    repository: 'alex47exe/gse_fork_tools',
-    assetName: 'gen_emu_cfg-Windows-Release.7z',
-    archive: true,
-    requiredFiles: [
-      'generate_emu_config/generate_emu_config.exe',
-      'generate_emu_config/_internal/python312.dll',
-      'generate_emu_config/_DEFAULT/1/steam_settings/configs.overlay.ini',
+      ...gbeSettingsExampleFiles.map(
+        (name) => `${gbeSettingsExamplesPath}/${name}`,
+      ),
     ],
   },
 } satisfies Record<ColdClientDependencyId, DependencyDefinition>
@@ -108,7 +101,6 @@ export const automaticCheckIntervalMs = 60 * 60 * 1000
 export class ColdClientDependencyService {
   readonly root: string
   readonly dependenciesRoot: string
-  readonly loginFilename = 'my_login.txt'
   readonly #metadataPath: string
   readonly #downloadsRoot: string
   readonly #stagingRoot: string
@@ -132,7 +124,7 @@ export class ColdClientDependencyService {
 
   constructor(userDataRoot: string, options: DependencyServiceOptions = {}) {
     this.root = join(userDataRoot, 'coldclient')
-    this.dependenciesRoot = join(this.root, 'dependencies')
+    this.dependenciesRoot = dependencyCache(userDataRoot)
     this.#metadataPath = join(this.dependenciesRoot, 'metadata.json')
     this.#downloadsRoot = join(this.root, 'downloads')
     this.#stagingRoot = join(this.root, 'staging')
@@ -149,7 +141,7 @@ export class ColdClientDependencyService {
   async initialize(referencedGbeAssetIds: ReadonlySet<number> = new Set()) {
     await mkdir(this.dependenciesRoot, { recursive: true })
     await this.cleanupTemporaryPaths()
-    this.#metadata = await this.loadMetadata()
+    this.#metadata = await readDependencyMetadata(this.#metadataPath)
     await this.cleanupInactiveArtifacts(referencedGbeAssetIds)
     this.#initialized = true
   }
@@ -160,8 +152,6 @@ export class ColdClientDependencyService {
         supported: false,
         dependencies: [],
         lastCheckedAt: null,
-        loginFileExists: false,
-        loginDirectory: null,
       }
     }
     this.assertInitialized()
@@ -170,14 +160,6 @@ export class ColdClientDependencyService {
   }
 
   private async buildStatus(): Promise<ColdClientDependencyStatus> {
-    const activeGseId = this.#metadata.active.gse
-    const loginDirectory =
-      activeGseId === null
-        ? null
-        : join(
-            this.artifactDirectory('gse', activeGseId),
-            'generate_emu_config',
-          )
     const dependencies = await Promise.all(
       coldClientDependencyIds.map(async (dependencyId) =>
         this.dependencyStatus(
@@ -190,10 +172,6 @@ export class ColdClientDependencyService {
       supported: this.#platform === 'win32',
       dependencies,
       lastCheckedAt: this.#metadata.lastCheckedAt,
-      loginFileExists:
-        loginDirectory !== null &&
-        (await exists(join(loginDirectory, this.loginFilename))),
-      loginDirectory,
     }
   }
 
@@ -354,8 +332,6 @@ export class ColdClientDependencyService {
     )
   }
 
-  // Called through the orchestration service's dependency contract.
-  // fallow-ignore-next-line unused-class-member
   async validateArtifactSnapshot(
     dependencyId: ColdClientDependencyId,
     assetId: number,
@@ -374,7 +350,7 @@ export class ColdClientDependencyService {
     dependencyId: ColdClientDependencyId,
     assetId: number,
   ): string {
-    return join(this.dependenciesRoot, dependencyId, String(assetId))
+    return artifactDirectory(this.dependenciesRoot, dependencyId, assetId)
   }
 
   async shutdown(): Promise<void> {
@@ -492,18 +468,6 @@ export class ColdClientDependencyService {
     await this.#mutex.runExclusive(async () => {
       signal.throwIfAborted()
       const dependencyId = descriptor.dependencyId
-      let oldLogin: string | null = null
-      if (dependencyId === 'gse') {
-        const activeId = this.#metadata.active.gse
-        if (activeId !== null) {
-          const candidate = join(
-            this.artifactDirectory('gse', activeId),
-            'generate_emu_config',
-            this.loginFilename,
-          )
-          if (await exists(candidate)) oldLogin = candidate
-        }
-      }
       await validateInventory(
         stagingDirectory,
         definitions[dependencyId].requiredFiles,
@@ -522,30 +486,11 @@ export class ColdClientDependencyService {
         } catch {
           valid = false
         }
-        if (valid) {
-          if (oldLogin) {
-            await copyFile(
-              oldLogin,
-              join(destination, 'generate_emu_config', this.loginFilename),
-            )
-          }
-        } else {
-          if (oldLogin) {
-            await copyFile(
-              oldLogin,
-              join(stagingDirectory, 'generate_emu_config', this.loginFilename),
-            )
-          }
+        if (!valid) {
           await rm(destination, { recursive: true, force: true })
           await rename(stagingDirectory, destination)
         }
       } else {
-        if (oldLogin) {
-          await copyFile(
-            oldLogin,
-            join(stagingDirectory, 'generate_emu_config', this.loginFilename),
-          )
-        }
         await rename(stagingDirectory, destination)
       }
       await this.#metadataMutex.runExclusive(async () => {
@@ -667,20 +612,6 @@ export class ColdClientDependencyService {
     }
   }
 
-  private async loadMetadata(): Promise<DependencyMetadata> {
-    try {
-      return dependencyMetadataSchema.parse(
-        JSON.parse(await readFile(this.#metadataPath, 'utf8')),
-      )
-    } catch (error) {
-      if (filesystemErrorCode(error) === 'ENOENT')
-        return emptyDependencyMetadata()
-      throw new Error('ColdClient dependency metadata is invalid', {
-        cause: error,
-      })
-    }
-  }
-
   private async validateArtifact(
     dependencyId: ColdClientDependencyId,
     assetId: number,
@@ -751,6 +682,51 @@ export class ColdClientDependencyService {
     if (!this.#initialized) {
       throw new Error('ColdClient dependency cache is unavailable')
     }
+  }
+}
+
+function dependencyCache(userDataRoot: string) {
+  return join(userDataRoot, 'coldclient', 'dependencies')
+}
+
+function artifactDirectory(
+  root: string,
+  dependencyId: ColdClientDependencyId,
+  assetId: number,
+): string {
+  return join(root, dependencyId, String(assetId))
+}
+
+async function readDependencyMetadata(
+  path: string,
+): Promise<DependencyMetadata> {
+  try {
+    const stored: unknown = JSON.parse(await readFile(path, 'utf8'))
+    // Older caches also tracked a GSE Tools release. Keep the installed GBE and 7-Zip records.
+    const legacy = z
+      .object({
+        active: z.looseObject({ gse: z.unknown() }),
+        artifacts: z.array(z.looseObject({ dependencyId: z.string() })),
+      })
+      .loose()
+      .safeParse(stored)
+    if (legacy.success && Object.hasOwn(legacy.data.active, 'gse')) {
+      const { gse: _removed, ...active } = legacy.data.active
+      return dependencyMetadataSchema.parse({
+        ...legacy.data,
+        active,
+        artifacts: legacy.data.artifacts.filter(
+          (artifact) => artifact.dependencyId !== 'gse',
+        ),
+      })
+    }
+    return dependencyMetadataSchema.parse(stored)
+  } catch (error) {
+    if (filesystemErrorCode(error) === 'ENOENT')
+      return emptyDependencyMetadata()
+    throw new Error('ColdClient dependency metadata is invalid', {
+      cause: error,
+    })
   }
 }
 

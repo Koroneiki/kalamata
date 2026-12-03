@@ -19,6 +19,8 @@ import type {
 } from '../types/rpc.ts'
 import { ProductInfoService } from './steam/product-info-service.ts'
 import { SteamSession } from './steam/steam-session.ts'
+import type { SteamSettingsDefaults } from './steam-settings/default-output.ts'
+import type { StatsSchemaSource } from './steam-settings/stats-metadata.ts'
 import { networkFetch } from './shared/network-diagnostics.ts'
 import type { BackgroundDownloadCoordinator } from './downloads/background-download-coordinator.ts'
 import type { ProductInfo, ProductInfoResult } from './steam/types.ts'
@@ -90,6 +92,26 @@ export class SteamService {
   // fallow-ignore-next-line unused-class-member
   getProductInfo(appId: number): Promise<ProductInfo> {
     return this.#products.getProductInfo(appId)
+  }
+
+  async generateSettings(
+    appId: number,
+    outputParent: string,
+    dataRoot: string,
+    defaults: SteamSettingsDefaults,
+    readStatsSchema: StatsSchemaSource,
+    installedDepotIds: readonly number[],
+  ) {
+    const { generateSteamSettings } =
+      await import('./steam-settings/generator.ts')
+    return generateSteamSettings(appId, outputParent, {
+      dataRoot,
+      defaults,
+      products: this.#products,
+      session: this.#session,
+      readStatsSchema,
+      installedDepotIds,
+    })
   }
 
   // fallow-ignore-next-line unused-class-member

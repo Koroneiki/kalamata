@@ -5,6 +5,14 @@ import {
   coldClientDependencyIdSchema,
 } from '../../types/cold-client.ts'
 
+export const gbeSettingsExamplesPath = 'release/steam_settings.EXAMPLE'
+export const gbeSettingsExampleFiles = [
+  'configs.app.EXAMPLE.ini',
+  'configs.main.EXAMPLE.ini',
+  'configs.overlay.EXAMPLE.ini',
+  'configs.user.EXAMPLE.ini',
+] as const
+
 const positiveSafeIntegerSchema = z.number().int().positive().safe()
 const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/)
 const httpsUrlSchema = z
@@ -60,7 +68,6 @@ export const dependencyMetadataSchema = z
       .object({
         '7zip': positiveSafeIntegerSchema.nullable(),
         gbe: positiveSafeIntegerSchema.nullable(),
-        gse: positiveSafeIntegerSchema.nullable(),
       })
       .strict(),
     artifacts: z.array(artifactDescriptorSchema),
@@ -109,7 +116,7 @@ export type DependencyMetadata = z.infer<typeof dependencyMetadataSchema>
 
 export const emptyDependencyMetadata = (): DependencyMetadata => ({
   version: 1,
-  active: { '7zip': null, gbe: null, gse: null },
+  active: { '7zip': null, gbe: null },
   artifacts: [],
   lastCheckedAt: null,
 })

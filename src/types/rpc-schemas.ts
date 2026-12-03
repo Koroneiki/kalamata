@@ -7,15 +7,15 @@ import {
 } from './schemas.ts'
 import { AVAILABLE_UPDATE_BATCH_SIZE } from './available-updates.ts'
 import { downloadHistorySchema } from './download-history.ts'
+import { steamStatsSignInSchema } from './steam-stats.ts'
 import {
   buildHistorySchema,
   historicalDepotsSchema,
   publicBuildSnapshotSchema,
 } from './build-history.ts'
 import {
-  coldClientConfigurationWarnings,
+  coldClientDependencyIds,
   coldClientDependencyIdSchema,
-  coldClientSetupModes,
   coldClientDetectionSourceSchema,
   coldClientLoaderArchitectureSchema,
   coldClientOperationKinds,
@@ -55,16 +55,21 @@ export const coldClientDependencyStatusSchema = strict({
   supported: z.boolean(),
   dependencies: z
     .array(coldClientDependencyItemStatusSchema)
-    .length(3)
     .refine(
       (items) =>
-        new Set(items.map(({ dependencyId }) => dependencyId)).size === 3,
+        new Set(items.map(({ dependencyId }) => dependencyId)).size ===
+        items.length,
       'Dependency statuses must be unique',
     ),
   lastCheckedAt: z.number().int().nonnegative().safe().nullable(),
-  loginFileExists: z.boolean(),
-  loginDirectory: z.string().nullable(),
-})
+}).refine(
+  ({ supported, dependencies }) =>
+    dependencies.length === (supported ? coldClientDependencyIds.length : 0),
+  {
+    path: ['dependencies'],
+    message: 'Unexpected number of dependency statuses',
+  },
+)
 const coldClientLaunchOptionSchema = strict({
   key: z.string().regex(/^\d+$/u),
   executable: coldClientRelativePathSchema,
@@ -96,7 +101,6 @@ const coldClientSetupDraftSchema = strict({
   warnings: z.array(coldClientSetupWarningSchema),
   existingColdClient: z.boolean(),
   gbe: coldClientSetupDependencySchema,
-  gse: coldClientSetupDependencySchema,
 }).superRefine((draft, ctx) => {
   if (
     draft.selectedExecutableRelativePath !== null &&
@@ -174,24 +178,12 @@ const coldClientStatusSchema = z.discriminatedUnion('status', [
   strict({
     status: z.literal('configured'),
     coreUpdateAvailable: z.boolean(),
-    recommendationReasons: z
-      .array(z.enum(['depots-changed', 'gse-updated']))
-      .refine(
-        (reasons) => new Set(reasons).size === reasons.length,
-        'Recommendation reasons must be unique',
-      ),
     installedGbeTag: z.string().min(1).nullable(),
     availableGbeTag: z.string().min(1).nullable(),
-    installedGseTag: z.string().min(1).nullable(),
-    availableGseTag: z.string().min(1).nullable(),
     lastConfiguredAt: z.number().int().nonnegative().safe(),
   }),
   strict({ status: z.literal('invalid'), message: z.string().min(1) }),
 ])
-const coldClientConfigurationResultSchema = strict({
-  status: coldClientStatusSchema,
-  warnings: z.array(z.enum(coldClientConfigurationWarnings)),
-})
 const manifestTargetSchema = strict({
   depotId: steamIdSchema,
   manifestId: manifestIdSchema,
@@ -514,6 +506,21 @@ const rpcRequestSchemas = {
   getHubcapUsage: emptySchema,
   openUserDataFolder: emptySchema,
   openExternalUrl: strict({ url: externalUrlSchema }),
+  getSteamStatsSignIn: emptySchema,
+  startSteamStatsSignIn: strict({
+    accountName: z.string().trim().min(1),
+    password: z.string().min(1),
+  }),
+  submitSteamStatsGuardCode: strict({
+    code: z
+      .string()
+      .trim()
+      .regex(/^[A-Z0-9]+$/iu)
+      .transform((code) => code.toUpperCase()),
+  }),
+  cancelSteamStatsSignIn: emptySchema,
+  signOutSteamStats: emptySchema,
+  generateSteamSettings: idRequestSchema,
   getColdClientDependencies: emptySchema,
   checkColdClientDependencyUpdates: emptySchema,
   removeColdClientDependency: strict({
@@ -528,14 +535,9 @@ const rpcRequestSchemas = {
         'Dependencies must be unique',
       ),
   }),
-  openColdClientLoginDirectory: emptySchema,
-  inspectColdClientSetup: strict({
-    appId: steamIdSchema,
-    mode: z.enum(coldClientSetupModes),
-  }),
+  inspectColdClientSetup: idRequestSchema,
   getColdClientStatus: idRequestSchema,
   configureColdClient: coldClientSetupRequestSchema,
-  regenerateColdClientConfiguration: coldClientSetupRequestSchema,
   updateColdClientCore: idRequestSchema,
   removeColdClient: idRequestSchema,
   getColdClientOperation: emptySchema,
@@ -617,15 +619,23 @@ export const rpcResponseSchemas = {
   getHubcapUsage: hubcapUsageResultSchema,
   openUserDataFolder: z.void(),
   openExternalUrl: z.void(),
+  getSteamStatsSignIn: steamStatsSignInSchema,
+  startSteamStatsSignIn: z.void(),
+  submitSteamStatsGuardCode: z.void(),
+  cancelSteamStatsSignIn: z.void(),
+  signOutSteamStats: z.void(),
+  generateSteamSettings: strict({
+    steamSettingsDirectory: z.string(),
+    stats: z.enum(['generated', 'retained', 'unavailable']),
+    warnings: z.array(z.string()),
+  }),
   getColdClientDependencies: coldClientDependencyStatusSchema,
   checkColdClientDependencyUpdates: coldClientDependencyStatusSchema,
   removeColdClientDependency: coldClientDependencyStatusSchema,
   updateColdClientDependencies: coldClientDependencyStatusSchema,
-  openColdClientLoginDirectory: z.void(),
   inspectColdClientSetup: coldClientSetupDraftSchema,
   getColdClientStatus: coldClientStatusSchema,
-  configureColdClient: coldClientConfigurationResultSchema,
-  regenerateColdClientConfiguration: coldClientConfigurationResultSchema,
+  configureColdClient: coldClientStatusSchema,
   updateColdClientCore: coldClientStatusSchema,
   removeColdClient: coldClientStatusSchema,
   getColdClientOperation: coldClientOperationSnapshotSchema,

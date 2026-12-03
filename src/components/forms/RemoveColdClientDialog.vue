@@ -28,9 +28,8 @@ const emit = defineEmits<{
       <DialogHeader>
         <DialogTitle>Remove ColdClient from {{ appName }}?</DialogTitle>
         <DialogDescription>
-          The entire <code>_ColdClient</code> folder will be deleted, including
-          generated settings and any custom files inside it. Game files outside
-          that folder will remain on disk.
+          Removes the ColdClient loader, its managed files, and any interface
+          list it generated. Steam settings and custom files stay on disk.
         </DialogDescription>
       </DialogHeader>
 

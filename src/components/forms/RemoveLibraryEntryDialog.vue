@@ -32,8 +32,8 @@ const emit = defineEmits<{
           Kalamata's selections and installation records will be removed.
           Downloaded game files will remain on disk.
           <template v-if="removesColdClient">
-            The entire <code>_ColdClient</code> folder will be deleted,
-            including custom files inside it.
+            Managed ColdClient files will be removed. Steam settings and custom
+            files will stay on disk.
           </template>
         </DialogDescription>
       </DialogHeader>

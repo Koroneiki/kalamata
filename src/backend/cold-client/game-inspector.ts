@@ -23,9 +23,7 @@ interface ProductInfoProvider {
 }
 
 interface DependencyProvider {
-  activeArtifact(
-    dependencyId: 'gbe' | 'gse',
-  ): { assetId: number; tag: string } | null
+  activeArtifact(dependencyId: 'gbe'): ColdClientSetupDependency | null
 }
 
 interface GameInspectorOptions {
@@ -79,7 +77,6 @@ interface DraftInput {
   launchSource: LaunchSource
   existingColdClient: boolean
   gbe: { assetId: number; tag: string }
-  gse: { assetId: number; tag: string }
 }
 
 export class ColdClientGameInspector {
@@ -105,8 +102,9 @@ export class ColdClientGameInspector {
     ) {
       throw new Error('ColdClient setup requires an installed game')
     }
-    const gbe = requireActiveDependency(this.dependencies, 'gbe')
-    const gse = requireActiveDependency(this.dependencies, 'gse')
+    const artifact = this.dependencies.activeArtifact('gbe')
+    if (!artifact) throw new Error('Download GBE Fork before ColdClient setup')
+    const gbe = { assetId: artifact.assetId, tag: artifact.tag }
 
     const installRoot = await canonicalInstallRoot(library.installPath)
     const product = await this.products.getProductInfo(appId)
@@ -129,20 +127,8 @@ export class ColdClientGameInspector {
       launchSource: appInfo.config?.launch ?? {},
       existingColdClient,
       gbe,
-      gse,
     })
   }
-}
-
-function requireActiveDependency(
-  dependencies: DependencyProvider,
-  dependencyId: 'gbe' | 'gse',
-): ColdClientSetupDependency {
-  const artifact = dependencies.activeArtifact(dependencyId)
-  if (!artifact) {
-    throw new Error('Download the ColdClient dependencies before setup')
-  }
-  return { assetId: artifact.assetId, tag: artifact.tag }
 }
 
 function buildDraft(input: DraftInput): ColdClientSetupDraft {
@@ -190,7 +176,6 @@ function buildDraft(input: DraftInput): ColdClientSetupDraft {
     ),
     existingColdClient: input.existingColdClient,
     gbe: input.gbe,
-    gse: input.gse,
   }
 }
 

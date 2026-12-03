@@ -28,11 +28,10 @@ const gbeFiles = [
   'release/steamclient_experimental/extra_dlls/steamclient_extra_x86.dll',
   'release/steamclient_experimental/extra_dlls/steamclient_extra_x64.dll',
   'release/tools/generate_interfaces/generate_interfaces_x64.exe',
-]
-const gseFiles = [
-  'generate_emu_config/generate_emu_config.exe',
-  'generate_emu_config/_internal/python312.dll',
-  'generate_emu_config/_DEFAULT/1/steam_settings/configs.overlay.ini',
+  'release/steam_settings.EXAMPLE/configs.app.EXAMPLE.ini',
+  'release/steam_settings.EXAMPLE/configs.main.EXAMPLE.ini',
+  'release/steam_settings.EXAMPLE/configs.overlay.EXAMPLE.ini',
+  'release/steam_settings.EXAMPLE/configs.user.EXAMPLE.ini',
 ]
 
 let root: string | undefined
@@ -46,12 +45,38 @@ test('reports ColdClient as unsupported without initializing its cache on macOS'
   root = await mkdtemp(join(tmpdir(), 'kalamata-cold-client-unsupported-'))
   const service = new ColdClientDependencyService(root, { platform: 'darwin' })
 
-  await expect(service.getStatus()).resolves.toMatchObject({
+  await expect(service.getStatus()).resolves.toEqual({
     supported: false,
     dependencies: [],
-    loginDirectory: null,
+    lastCheckedAt: null,
   })
   expect(await readdir(root)).toEqual([])
+})
+
+test('opens a legacy dependency cache with GBE and 7-Zip still installed', async () => {
+  const { service, restart } = await createFixture()
+  await service.updateDependencies(['gbe'])
+  const path = join(root!, 'coldclient', 'dependencies', 'metadata.json')
+  const cached = JSON.parse(await readFile(path, 'utf8'))
+  cached.active.gse = 301
+  cached.artifacts.push({
+    ...cached.artifacts[1],
+    dependencyId: 'gse',
+    assetId: 301,
+  })
+  await writeFile(path, JSON.stringify(cached))
+
+  const restarted = await restart()
+  const { dependencies } = await restarted.getStatus()
+  expect(
+    dependencies.map(({ dependencyId, currentAssetId }) => [
+      dependencyId,
+      currentAssetId,
+    ]),
+  ).toEqual([
+    ['7zip', 101],
+    ['gbe', 201],
+  ])
 })
 
 test('checks exact release assets without downloading them', async () => {
@@ -71,7 +96,6 @@ test('checks exact release assets without downloading them', async () => {
       status: 'missing',
       availableAssetId: 201,
     }),
-    expect.objectContaining({ dependencyId: 'gse', status: 'missing' }),
   ])
 })
 
@@ -79,19 +103,19 @@ test('throttles automatic checks across restarts but not manual checks', async (
   const fixture = await createFixture()
 
   await fixture.service.checkForUpdatesOnStartup()
-  expect(fixture.releaseChecks).toHaveLength(3)
+  expect(fixture.releaseChecks).toHaveLength(2)
 
   const restarted = await fixture.restart()
   expect((await restarted.getStatus()).lastCheckedAt).toBe(1000)
   await restarted.checkForUpdatesOnStartup()
-  expect(fixture.releaseChecks).toHaveLength(3)
+  expect(fixture.releaseChecks).toHaveLength(2)
 
   await restarted.checkForUpdates()
-  expect(fixture.releaseChecks).toHaveLength(6)
+  expect(fixture.releaseChecks).toHaveLength(4)
 
   fixture.setNow(1000 + 60 * 60 * 1000)
   await restarted.checkForUpdatesOnStartup()
-  expect(fixture.releaseChecks).toHaveLength(9)
+  expect(fixture.releaseChecks).toHaveLength(6)
 })
 
 test('automatically queues updates only after an explicit first install', async () => {
@@ -107,7 +131,6 @@ test('automatically queues updates only after an explicit first install', async 
     await waitForJob(fixture.coordinator!, 'dependency:gbe')
     expect(fixture.service.activeArtifact('gbe')?.assetId).toBe(202)
     expect(fixture.downloads.slice(initialDownloads)).toEqual([202])
-    expect(fixture.service.activeArtifact('gse')).toBeNull()
   } finally {
     await fixture.coordinator!.shutdown()
   }
@@ -236,37 +259,16 @@ test('coordinated dependency work never activates a bad digest and removes scrat
   }
 })
 
-test('accepts inventory validation without a digest and copies login opaquely', async () => {
+test('accepts inventory validation without a digest', async () => {
   const fixture = await createFixture()
+  fixture.setArtifact('gbe', 202, 'gbe-two', null)
   await fixture.service.checkForUpdates()
-  await fixture.service.updateDependencies(['gse'])
-  const login = Buffer.from([0, 255, 10, 42, 99])
-  await writeFile(
-    join(
-      fixture.service.artifactDirectory('gse', 301),
-      'generate_emu_config',
-      'my_login.txt',
-    ),
-    login,
-  )
+  await fixture.service.updateDependencies(['gbe'])
 
-  fixture.setArtifact('gse', 302, 'gse-two', null)
-  await fixture.service.checkForUpdates()
-  await fixture.service.updateDependencies(['gse'])
-
-  expect(fixture.service.activeArtifact('gse')).toMatchObject({
-    assetId: 302,
+  expect(fixture.service.activeArtifact('gbe')).toMatchObject({
+    assetId: 202,
     verificationMode: 'https-inventory',
   })
-  expect(
-    await readFile(
-      join(
-        fixture.service.artifactDirectory('gse', 302),
-        'generate_emu_config',
-        'my_login.txt',
-      ),
-    ),
-  ).toEqual(login)
 })
 
 test('keeps validated cached dependencies usable after a check failure', async () => {
@@ -326,16 +328,16 @@ test('stops a selected dependency update after the first failure', async () => {
   const fixture = await createFixture()
   await fixture.service.checkForUpdates()
   await fixture.service.updateDependencies(['7zip'])
-  fixture.setArtifact('gbe', 202, 'gbe-two', '0'.repeat(64))
+  fixture.setArtifact('7zip', 102, 'MZnew', '0'.repeat(64))
   await fixture.service.checkForUpdates()
   const downloadsBefore = fixture.downloads.length
 
   await expect(
-    fixture.service.updateDependencies(['gbe', 'gse']),
+    fixture.service.updateDependencies(['gbe', '7zip']),
   ).rejects.toThrow('digest does not match')
 
-  expect(fixture.downloads.slice(downloadsBefore)).toEqual([202])
-  expect(fixture.service.activeArtifact('gse')).toBeNull()
+  expect(fixture.downloads.slice(downloadsBefore)).toEqual([102])
+  expect(fixture.service.activeArtifact('gbe')).toBeNull()
 })
 
 test('shutdown cancels activation waiting for the mutation mutex', async () => {
@@ -440,12 +442,11 @@ async function createFixture(
   }
   setArtifact('7zip', 101, 'MZ7zip')
   setArtifact('gbe', 201, 'gbe-one')
-  setArtifact('gse', 301, 'gse-one')
 
   const fetcher = async (input: string | URL | Request) => {
     const url = String(input)
-    const checked = dependencyFromUrl(url)
     if (url.includes('/releases/latest')) {
+      const checked = dependencyFromUrl(url)
       releaseChecks.push(checked)
       if (failChecks.has(checked)) return new Response('', { status: 503 })
       return Response.json(releaseFor(artifacts.get(checked)!))
@@ -465,8 +466,7 @@ async function createFixture(
       }
     }
     const destination = command.find((argument) => argument.startsWith('-o'))!
-    const archive = await readFile(command.at(-1)!, 'utf8')
-    for (const path of archive.startsWith('gse') ? gseFiles : gbeFiles) {
+    for (const path of gbeFiles) {
       const target = join(destination.slice(2), path)
       await mkdir(join(target, '..'), { recursive: true })
       await writeFile(target, 'fixture')
@@ -511,7 +511,6 @@ function releaseFor(artifact: TestArtifact) {
   const names: Record<ColdClientDependencyId, string> = {
     '7zip': '7zr.exe',
     gbe: 'emu-win-release-vs26.7z',
-    gse: 'gen_emu_cfg-Windows-Release.7z',
   }
   return {
     id: artifact.assetId + 10_000,
@@ -546,7 +545,7 @@ function releaseFor(artifact: TestArtifact) {
 function dependencyFromUrl(url: string): ColdClientDependencyId {
   if (url.includes('ip7z/7zip')) return '7zip'
   if (url.includes('Detanup01/gbe_fork')) return 'gbe'
-  return 'gse'
+  throw new Error(`Unexpected dependency source: ${url}`)
 }
 
 function sha256(value: string): string {

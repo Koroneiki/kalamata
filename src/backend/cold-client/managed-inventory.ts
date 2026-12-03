@@ -126,6 +126,7 @@ export async function assertSafeDirectory(
 }
 
 function managedPathMap(paths: string[]): Map<string, string> {
+  if (paths.length === 0) return new Map()
   const validated = managedCoreFilesSchema.parse(paths)
   return new Map(
     validated.map((path) => [manifestPathKey(path, 'win32'), path]),
