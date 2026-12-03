@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { resolveManifestPath } from '../filesystem.ts'
 import {
   ApplicationTransactionError,
+  filesystemErrorCode,
   type TransactionJournal,
 } from './types.ts'
 
@@ -11,7 +12,7 @@ export async function assertTransactionSpace(
   outputDirectory: string,
   stagingBytes: bigint,
   allocatedBytes: bigint,
-  oldMoves: TransactionJournal['oldMoves'],
+  getOldMoves: () => Promise<TransactionJournal['oldMoves']>,
 ): Promise<void> {
   const [state, output] = await Promise.all([
     stat(stateDirectory),
@@ -24,9 +25,10 @@ export async function assertTransactionSpace(
     return
   }
 
+  // Only copies to another volume require extra space for backups.
   let backupBytes = 0n
   let freedBytes = 0n
-  for (const action of oldMoves) {
+  for (const action of await getOldMoves()) {
     const usage = await pathUsage(
       resolveManifestPath(outputDirectory, action.path),
     )
@@ -44,7 +46,12 @@ export async function assertTransactionSpace(
 async function pathUsage(
   path: string,
 ): Promise<{ logical: bigint; allocated: bigint }> {
-  const info = await lstat(path, { bigint: true })
+  const info = await lstat(path, { bigint: true }).catch((error) => {
+    if (['ENOENT', 'ENOTDIR'].includes(filesystemErrorCode(error) ?? ''))
+      return undefined
+    throw error
+  })
+  if (!info) return { logical: 0n, allocated: 0n }
   if (info.isSymbolicLink())
     throw new Error(`Backup path became a symbolic link: ${path}`)
   if (!info.isDirectory())

@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { open } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { abortable } from '../../../shared/abortable.ts'
 import { ContentServerSelector } from '../../transfer/content-server-selector.ts'
@@ -7,13 +6,14 @@ import { HttpStatusError } from '../../transfer/chunk-http.ts'
 import type { ContentServer } from '../../transfer/chunk-client.ts'
 import {
   preallocate,
+  readChunk,
   resolveManifestPath,
   setExecutable,
   writeChunk,
 } from '../filesystem.ts'
-import type { ManifestChunk, ManifestFile } from '../../manifests/types.ts'
+import type { ManifestChunk } from '../../manifests/types.ts'
 import { completeChunk } from './journal.ts'
-import { chunkKey, fileSize, isDirectory } from './projection.ts'
+import { chunkKey, fileSize, isDirectory, isExecutable } from './projection.ts'
 import {
   ApplicationTransactionError,
   emitProgress,
@@ -105,7 +105,7 @@ async function reuseLocalChunks(
 ): Promise<Map<string, ChunkDestination[]>> {
   const sourceCandidates = journal.resumed
     ? undefined
-    : buildChunkCandidates(source, options.outputDirectory)
+    : buildChunkCandidates(source, options.outputDirectory, destinations)
   const downloads = new Map<string, ChunkDestination[]>()
   for (const [key, group] of destinations) {
     throwIfAborted(options.signal)
@@ -116,15 +116,14 @@ async function reuseLocalChunks(
       downloads.set(key, group)
       continue
     }
-    const candidate = await reusableChunk(
+    const data = await reusableChunk(
       sourceCandidates?.get(key) ?? [],
       options.signal,
     )
-    if (!candidate) {
+    if (!data) {
       downloads.set(key, group)
       continue
     }
-    const data = candidate.data
     for (const destination of group)
       await writeChunk(destination.path, destination.chunk, data)
     if (progress.estimatedDownload === null)
@@ -135,11 +134,13 @@ async function reuseLocalChunks(
     progress.estimatedDownload -= BigInt(
       Math.max(...group.map(({ chunk }) => chunk.cb_compressed)),
     )
-    journal.journal = {
-      ...journal.journal,
-      estimatedDownloadBytes: progress.estimatedDownload.toString(),
-    }
-    await completeChunk(journal, key, 'local', 0)
+    await completeChunk(
+      journal,
+      key,
+      'local',
+      0,
+      progress.estimatedDownload.toString(),
+    )
     const bytes = BigInt(data.length) * BigInt(group.length)
     progress.reusedLocal += bytes
     progress.operationBytesCompleted += bytes
@@ -154,7 +155,7 @@ async function applyStagedFileModes(
 ): Promise<void> {
   for (const item of staged) {
     throwIfAborted(signal)
-    await setExecutable(item.stagingPath, item.entry.file)
+    await setExecutable(item.stagingPath, isExecutable(item.entry.file))
   }
 }
 
@@ -237,9 +238,11 @@ async function fetchChunk(
   const resources = uniqueResources(destinations)
   for (const resource of resources) {
     throwIfAborted(signal)
+    const state = contentServerPool(resource, signal, serverPools)
+    const current = state.current
     let pool: ContentServerSelector | null
     try {
-      pool = await contentServerPool(resource, signal, serverPools)
+      pool = await abortable(current, signal)
     } catch (error) {
       throwIfAborted(signal)
       lastError = new ApplicationTransactionError(
@@ -261,11 +264,11 @@ async function fetchChunk(
     lastError = fetched.error
     if (!canRefreshContentServers(lastError)) continue
     try {
-      const refreshedPool = await contentServerPool(
+      const refreshedPool = await refreshContentServers(
+        state,
+        current,
         resource,
         signal,
-        serverPools,
-        true,
       )
       if (!refreshedPool) continue
       const refreshed = await fetchFromResource(
@@ -295,34 +298,52 @@ interface ChunkResource {
 }
 
 interface ContentServerPoolState {
-  initial?: Promise<ContentServerSelector | null>
+  current: Promise<ContentServerSelector | null>
   refreshed?: Promise<ContentServerSelector | null>
 }
 
-async function contentServerPool(
+async function refreshContentServers(
+  state: ContentServerPoolState,
+  exhausted: ContentServerPoolState['current'],
+  resource: ChunkResource,
+  signal: AbortSignal,
+): Promise<ContentServerSelector | null> {
+  if (exhausted === state.refreshed) return null
+  // Share one refresh across in-flight chunks. Later chunks should start
+  // with the working list rather than probing the exhausted list again.
+  if (!state.refreshed) {
+    const refreshed = requestContentServers(resource, signal).then((pool) => {
+      if (pool) state.current = refreshed
+      return pool
+    })
+    state.refreshed = refreshed
+  }
+  return abortable(state.refreshed, signal)
+}
+
+function contentServerPool(
   resource: ChunkResource,
   signal: AbortSignal,
   serverPools: Map<string, ContentServerPoolState>,
-  refresh = false,
-): Promise<ContentServerSelector | null> {
+): ContentServerPoolState {
   const cacheKey = `${resource.appId}:${resource.depot.depotId}`
   let state = serverPools.get(cacheKey)
   if (!state) {
-    state = {}
+    state = { current: requestContentServers(resource, signal) }
     serverPools.set(cacheKey, state)
   }
-  let request = refresh ? state.refreshed : state.initial
-  if (!request) {
-    request = abortable(
-      resource.depot.client.getContentServers(resource.appId),
-      signal,
-    ).then(({ servers }) =>
-      servers.length > 0 ? new ContentServerSelector(servers) : null,
-    )
-    if (refresh) state.refreshed = request
-    else state.initial = request
-  }
-  return abortable(request, signal)
+  return state
+}
+
+async function requestContentServers(
+  resource: ChunkResource,
+  signal: AbortSignal,
+): Promise<ContentServerSelector | null> {
+  const { servers } = await abortable(
+    resource.depot.client.getContentServers(resource.appId),
+    signal,
+  )
+  return servers.length > 0 ? new ContentServerSelector(servers) : null
 }
 
 function canRefreshContentServers(error: Error | undefined): boolean {
@@ -341,6 +362,7 @@ async function fetchFromResource(
   signal: AbortSignal,
 ): Promise<DownloadedChunk | { error: Error | undefined }> {
   let lastError: Error | undefined
+  let retryableError: Error | undefined
   const attempted = new Set<ContentServer>()
   for (let attempt = 0; attempt < pool.attemptsPerChunk; attempt++) {
     throwIfAborted(signal)
@@ -373,10 +395,11 @@ async function fetchFromResource(
         error instanceof Error
           ? error
           : new Error('Content server failed', { cause: error })
+      if (canRefreshContentServers(lastError)) retryableError = lastError
       pool.returnBrokenConnection(server)
     }
   }
-  return { error: lastError }
+  return { error: retryableError ?? lastError }
 }
 
 async function downloadFromServer(
@@ -453,18 +476,18 @@ function throwFetchChunkError(
 function buildChunkCandidates(
   source: Map<string, ProjectionEntry>,
   outputDirectory: string,
-): Map<string, { path: string; file: ManifestFile; chunk: ManifestChunk }[]> {
-  const result = new Map<
-    string,
-    { path: string; file: ManifestFile; chunk: ManifestChunk }[]
-  >()
+  destinations: ReadonlyMap<string, ChunkDestination[]>,
+): Map<string, { path: string; chunk: ManifestChunk }[]> {
+  const result = new Map<string, { path: string; chunk: ManifestChunk }[]>()
+  if (destinations.size === 0) return result
   for (const entry of source.values()) {
     if (isDirectory(entry.file)) continue
     const path = resolveManifestPath(outputDirectory, entry.file.filename)
     for (const chunk of entry.file.chunks) {
       const key = chunkKey(chunk)
+      if (!destinations.has(key)) continue
       const group = result.get(key) ?? []
-      group.push({ path, file: entry.file, chunk })
+      group.push({ path, chunk })
       result.set(key, group)
     }
   }
@@ -472,21 +495,19 @@ function buildChunkCandidates(
 }
 
 async function reusableChunk(
-  candidates: { path: string; file: ManifestFile; chunk: ManifestChunk }[],
+  candidates: { path: string; chunk: ManifestChunk }[],
   signal?: AbortSignal,
-): Promise<
-  | { path: string; file: ManifestFile; chunk: ManifestChunk; data: Buffer }
-  | undefined
-> {
+): Promise<Buffer | undefined> {
   for (const candidate of candidates) {
     throwIfAborted(signal)
     try {
       const data = await readChunk(candidate.path, candidate.chunk)
       if (
+        data &&
         createHash('sha1').update(data).digest('hex') ===
-        candidate.chunk.sha.toLowerCase()
+          candidate.chunk.sha.toLowerCase()
       )
-        return { ...candidate, data }
+        return data
     } catch (error) {
       if (
         isFilesystemError(error) &&
@@ -498,31 +519,6 @@ async function reusableChunk(
     }
   }
   return undefined
-}
-
-async function readChunk(path: string, chunk: ManifestChunk): Promise<Buffer> {
-  const data = Buffer.alloc(Number(chunk.cb_original))
-  const handle = await open(path, 'r')
-  try {
-    let read = 0
-    while (read < data.length) {
-      const result = await handle.read(
-        data,
-        read,
-        data.length - read,
-        Number(chunk.offset) + read,
-      )
-      if (result.bytesRead === 0)
-        throw new ApplicationTransactionError(
-          'integrity',
-          `Could not read reusable chunk ${chunk.sha}`,
-        )
-      read += result.bytesRead
-    }
-  } finally {
-    await handle.close()
-  }
-  return data
 }
 
 function uniqueResources(destinations: ChunkDestination[]) {

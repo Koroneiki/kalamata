@@ -9,7 +9,9 @@ import type {
   ApplicationTransactionEvent,
   ApplicationTransactionProgress,
   ApplicationTransactionResult,
+  ResumableApplicationTransaction,
 } from '../depot/install/transaction/types.ts'
+import { ApplicationTransactionError } from '../depot/install/transaction/types.ts'
 import {
   archiveUnresolvedApplicationTransaction,
   clearRepairFallback,
@@ -66,7 +68,7 @@ interface QueueSteamService {
 interface OperationFailureDisposition {
   serialized: ReturnType<typeof serializeOperationError>
   shuttingDown: boolean
-  recoverable: boolean
+  resumeFrom: ResumableApplicationTransaction | null
   commitReady: boolean
   paused: boolean
   cancelled: boolean
@@ -534,17 +536,7 @@ export class DownloadQueueCoordinator {
       ).catch(() => null)
       if (!resumable) continue
       const operationId = randomUUID()
-      const request: ApplicationPlanRequest = {
-        operationId,
-        kind: resumable.kind,
-        appId: resumable.appId,
-        installPath: resumable.installPath,
-        desiredDepotIds: resumable.desiredDepotIds,
-        fixedDesired: resumable.desired,
-      }
-      if (resumable.kind === 'download')
-        request.requestedDepotIds = resumable.desiredDepotIds
-      this.#currentRequest = request
+      this.#currentRequest = resumablePlanRequest(resumable, operationId)
       this.#state = {
         status: 'paused',
         operationId,
@@ -810,14 +802,21 @@ export class DownloadQueueCoordinator {
     request: ApplicationPlanRequest,
     signal: AbortSignal,
   ): Promise<void> {
-    const { installedDepots, desiredDepots } = await planApplication(
-      request,
-      this.steam,
-      this.database,
-      signal,
-      (depotIds) => {
+    const plan = (target: ApplicationPlanRequest) =>
+      planApplication(target, this.steam, this.database, signal, (depotIds) => {
         if (this.#state.status === 'active')
           this.#state = { ...this.#state, desiredDepotIds: depotIds }
+      })
+    const { installedDepots, desiredDepots } = await plan(request).catch(
+      (error) => {
+        if (
+          !request.repairFallback ||
+          !(error instanceof ApplicationTransactionError) ||
+          error.kind !== 'unavailable-resource' ||
+          this.database.getInstalls(request.appId).length === 0
+        )
+          throw error
+        return plan({ ...request, fixedDesired: undefined })
       },
     )
     // Count changed, added and removed depots, not unchanged depots retained in
@@ -853,8 +852,6 @@ export class DownloadQueueCoordinator {
     desiredDepots: ApplicationDepotInput[],
     result: ApplicationTransactionResult,
   ): Promise<void> {
-    // The transaction journal is gone, so an empty installation can release its path.
-    this.database.clearUnusedInstallPath(request.appId)
     const completedState: OperationState = {
       status: 'completed',
       kind: request.kind,
@@ -868,6 +865,8 @@ export class DownloadQueueCoordinator {
     }
     if (request.kind === 'repair')
       await clearRepairFallback(request.installPath, this.database.dataRoot)
+    // Keep an empty installation's path reserved until its recovery evidence is gone.
+    this.database.clearUnusedInstallPath(request.appId)
     this.#repairRequirements.delete(request.appId)
     this.#currentRequest = undefined
     this.#state = completedState
@@ -935,14 +934,7 @@ export class DownloadQueueCoordinator {
       this.#failedOperations.delete(request.appId)
       this.#repairRequirements.set(request.appId, request.installPath)
     }
-    if (
-      ![
-        disposition.cancelled,
-        disposition.paused,
-        disposition.recoverable,
-        disposition.commitReady,
-      ].includes(true)
-    ) {
+    if (nextState.status === 'failed') {
       this.#currentRequest = undefined
       const pending = await getResumableApplicationTransaction(
         request.installPath,
@@ -981,20 +973,21 @@ export class DownloadQueueCoordinator {
       request.appId,
       this.database.dataRoot,
     ).catch(() => null)
-    const recoverable =
-      (isRecoverableOperationError(serialized.kind) || shuttingDown) &&
-      resumable !== null
     const commitReady = await hasCommitReadyApplicationTransaction(
       request.installPath,
       this.database.dataRoot,
     ).catch(() => true)
     const pauseRequested = this.#pausing && !this.#cancelRequested
+    const paused = pauseRequested && resumable?.paused === true
     return {
       serialized,
       shuttingDown,
-      recoverable,
+      resumeFrom:
+        paused || isRecoverableOperationError(serialized.kind) || shuttingDown
+          ? resumable
+          : null,
       commitReady,
-      paused: pauseRequested && resumable?.paused === true,
+      paused,
       cancelled: isCancelledFailure(
         shuttingDown,
         this.#cancelRequested,
@@ -1010,12 +1003,8 @@ export class DownloadQueueCoordinator {
     activeState: ActiveOperationState,
     disposition: OperationFailureDisposition,
   ): OperationState {
-    if (disposition.paused)
-      return {
-        ...activeState,
-        status: 'paused',
-        activeServerUrls: this.#lastActiveServerUrls,
-      }
+    if (disposition.commitReady)
+      return repairRequiredState(request.appId, request.installPath)
     if (disposition.cancelled)
       return {
         status: 'cancelled',
@@ -1028,14 +1017,19 @@ export class DownloadQueueCoordinator {
           message: 'The operation was cancelled before commit.',
         },
       }
-    if (disposition.commitReady)
-      return repairRequiredState(request.appId, request.installPath)
-    if (disposition.recoverable)
-      return {
-        ...activeState,
-        status: 'resumable',
-        error: disposition.serialized,
-      }
+    if (disposition.resumeFrom) {
+      this.#currentRequest = resumablePlanRequest(
+        disposition.resumeFrom,
+        request.operationId!,
+      )
+      return disposition.paused
+        ? {
+            ...activeState,
+            status: 'paused',
+            activeServerUrls: this.#lastActiveServerUrls,
+          }
+        : { ...activeState, status: 'resumable', error: disposition.serialized }
+    }
     const failed: Extract<OperationState, { status: 'failed' }> = {
       status: 'failed',
       kind: request.kind,
@@ -1244,7 +1238,15 @@ export class DownloadQueueCoordinator {
   private async requestForQueueItem(
     item: ApplicationQueueItem,
   ): Promise<ApplicationPlanRequest> {
-    const resumed = await this.resumableRequestForQueueItem(item)
+    const repairRequired =
+      item.kind === 'repair' && this.#repairRequirements.has(item.appId)
+    // Repair must be able to archive a journal that normal resume rejects.
+    const resumed = await this.resumableRequestForQueueItem(item).catch(
+      (error) => {
+        if (!repairRequired) throw error
+        return null
+      },
+    )
     if (resumed) return resumed
     const request: ApplicationPlanRequest = {
       operationId: item.id,
@@ -1261,17 +1263,14 @@ export class DownloadQueueCoordinator {
       request.desiredDepotIds = this.database
         .getInstalls(item.appId)
         .map(({ depotId }) => depotId)
-      if (this.#repairRequirements.has(item.appId)) {
+      if (repairRequired) {
         request.fixedDesired =
           (await archiveUnresolvedApplicationTransaction(
             item.installPath,
+            item.appId,
             this.database.dataRoot,
           )) ?? undefined
-        if (
-          this.#state.status === 'repair-required' &&
-          this.#state.appId === item.appId
-        )
-          this.#state = { status: 'idle' }
+        request.repairFallback = request.fixedDesired !== undefined
       }
     }
     return request
@@ -1288,17 +1287,7 @@ export class DownloadQueueCoordinator {
     if (!resumable) return null
     if (resumable.kind !== item.kind)
       throw new Error('Queued operation does not match its saved progress')
-    const request: ApplicationPlanRequest = {
-      operationId: item.id,
-      kind: resumable.kind,
-      appId: resumable.appId,
-      installPath: resumable.installPath,
-      desiredDepotIds: resumable.desiredDepotIds,
-      fixedDesired: resumable.desired,
-    }
-    if (resumable.kind === 'download')
-      request.requestedDepotIds = resumable.desiredDepotIds
-    return request
+    return resumablePlanRequest(resumable, item.id)
   }
 
   private lifecycleContext(
@@ -1347,6 +1336,20 @@ export class DownloadQueueCoordinator {
         ],
       }
     return this.lifecycleContext(request, state)
+  }
+}
+
+function resumablePlanRequest(
+  resumable: ResumableApplicationTransaction,
+  operationId: string,
+): ApplicationPlanRequest {
+  return {
+    operationId,
+    kind: resumable.kind,
+    appId: resumable.appId,
+    installPath: resumable.installPath,
+    desiredDepotIds: resumable.desiredDepotIds,
+    fixedDesired: resumable.desired,
   }
 }
 

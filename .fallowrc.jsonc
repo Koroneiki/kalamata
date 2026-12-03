@@ -5,7 +5,6 @@
     "hutch.config.ts",
     "scripts/sign-macos-wrapper.ts",
     "src/bun/index.ts",
-    "src/backend/depot/transfer/decompress-worker.ts",
     "src/mainview/main.ts",
   ],
   // Generated shadcn-vue and managed anti-slop sources are maintained externally.

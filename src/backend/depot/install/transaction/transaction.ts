@@ -7,6 +7,7 @@ import { acquireOutputLock } from '../output-lock.ts'
 import { resolveManifestPath } from '../filesystem.ts'
 import {
   planCommitActions,
+  planOldMoves,
   rollForward,
   validateObstructions,
 } from './commit.ts'
@@ -22,14 +23,16 @@ import {
   buildProjection,
   desiredRecords,
   filesystemChangesNeeded,
+  hasPathOrAncestor,
   isDirectory,
+  isExecutable,
   isUserConfig,
   stagedFileLayout,
   sumProjectionFiles,
   uniqueCompressedChunkSizes,
   validateDesiredDepots,
 } from './projection.ts'
-import { projectionEntryNeedsStaging } from './local-state.ts'
+import { classifyLocalEntry } from './local-state.ts'
 import { reconstructProgress, recoverUnlocked } from './recovery.ts'
 import { prepareStagedFiles } from './staging.ts'
 import { assertTransactionSpace } from './space.ts'
@@ -44,6 +47,7 @@ import {
   throwIfAborted,
   type ApplicationTransactionResult,
   type JournalContext,
+  type ModeChange,
   type ProgressState,
   type ProjectionEntry,
   type RecoverApplicationTransactionCallbacks,
@@ -127,15 +131,14 @@ async function runUnlocked(
     options.onEvent?.({ type: 'phase', phase: 'verifying' })
   }
 
-  const { changed, changedFiles, requiredBytes } = await planStaging(
-    options,
-    source,
-    target,
-    progress,
-    resumed,
-  )
+  const { changed, changedFiles, modeChanges, requiredBytes } =
+    await planStaging(options, source, target, progress, resumed)
   emitProgress(options, progress)
-  if (changed.length === 0 && !filesystemChangesNeeded(source, target)) {
+  throwIfAborted(options.signal)
+  if (
+    changed.length + modeChanges.length === 0 &&
+    !filesystemChangesNeeded(source, target)
+  ) {
     options.onEvent?.({ type: 'phase', phase: 'reconciling' })
     await callPersistence(options.reconcile, desired, 'SQLite reconciliation')
     options.onEvent?.({ type: 'phase', phase: 'completed' })
@@ -157,7 +160,7 @@ async function runUnlocked(
     target,
     changed,
     changedFiles,
-    { progress, requiredBytes },
+    { progress, modeChanges, requiredBytes },
     resumed,
   )
   options.onEvent?.({ type: 'transaction', transactionId: transaction.id })
@@ -192,8 +195,13 @@ async function planStaging(
   target: Map<string, ProjectionEntry>,
   progress: ProgressState,
   resumed?: TransactionJournal,
-) {
-  const changed = await findChangedEntries(
+): Promise<{
+  changed: ProjectionEntry[]
+  modeChanges: ModeChange[]
+  changedFiles: ProjectionEntry[]
+  requiredBytes: bigint
+}> {
+  const { changed, modeChanges } = await findChangedEntries(
     options,
     source,
     target,
@@ -215,7 +223,7 @@ async function planStaging(
     }
     progress.estimatedDownload = bytes
   }
-  return { changed, changedFiles, requiredBytes }
+  return { changed, changedFiles, modeChanges, requiredBytes }
 }
 
 async function retainedRepairFilesMatch(
@@ -227,9 +235,13 @@ async function retainedRepairFilesMatch(
   const staged = new Set(
     journal.stagedFiles.map(({ path }) => manifestPathKey(path)),
   )
+  const modes = new Set(
+    journal.modeChanges?.map(({ path }) => manifestPathKey(path)),
+  )
   for (const [key, entry] of target) {
     if (isDirectory(entry.file) || staged.has(key)) continue
-    if (await entryNeedsStaging(options, entry, source.get(key))) return false
+    const state = await classifyEntry(options, entry, source.get(key))
+    if (state === 'stage' || (state === 'mode' && !modes.has(key))) return false
   }
   return true
 }
@@ -253,7 +265,7 @@ async function findChangedEntries(
   target: Map<string, ProjectionEntry>,
   progress: ProgressState,
   resumed?: TransactionJournal,
-): Promise<ProjectionEntry[]> {
+): Promise<{ changed: ProjectionEntry[]; modeChanges: ModeChange[] }> {
   if (resumed) {
     const changedFiles = resumed.stagedFiles.map(({ path }) =>
       target.get(manifestPathKey(path))!,
@@ -261,18 +273,31 @@ async function findChangedEntries(
     const directories = new Map(
       [...target].filter(([, entry]) => isDirectory(entry.file)),
     )
-    return [
-      ...changedFiles,
-      ...(await findChangedEntries(options, source, directories, progress)),
-    ]
+    const { changed } = await findChangedEntries(
+      options,
+      source,
+      directories,
+      progress,
+    )
+    return {
+      changed: [...changedFiles, ...changed],
+      modeChanges: resumed.modeChanges ?? [],
+    }
   }
   const changed: ProjectionEntry[] = []
+  const modeChanges: ModeChange[] = []
   for (const entry of target.values()) {
     const previous = source.get(entry.key)
-    if (await entryNeedsStaging(options, entry, previous)) {
+    const state = await classifyEntry(options, entry, previous)
+    if (state === 'stage') {
       changed.push(entry)
       continue
     }
+    if (state === 'mode')
+      modeChanges.push({
+        path: entry.file.filename,
+        executable: isExecutable(entry.file),
+      })
     if (!isDirectory(entry.file)) {
       const size = BigInt(entry.file.size)
       progress.reusedLocal += size
@@ -283,16 +308,16 @@ async function findChangedEntries(
       }
     }
   }
-  return changed
+  return { changed, modeChanges }
 }
 
-async function entryNeedsStaging(
+async function classifyEntry(
   options: RunApplicationTransactionOptions,
   entry: ProjectionEntry,
   previous?: ProjectionEntry,
-): Promise<boolean> {
+) {
   try {
-    return await projectionEntryNeedsStaging(
+    return await classifyLocalEntry(
       entry,
       previous,
       options.outputDirectory,
@@ -331,13 +356,18 @@ async function prepareTransaction(
   changedFiles: ProjectionEntry[],
   {
     progress,
+    modeChanges,
     requiredBytes,
-  }: { progress: ProgressState; requiredBytes: bigint },
+  }: {
+    progress: ProgressState
+    modeChanges: ModeChange[]
+    requiredBytes: bigint
+  },
   resumed: TransactionJournal | undefined,
 ): Promise<PreparedTransaction> {
   const sourceRecords = desiredRecords(options.installedDepots)
   const desired = desiredRecords(options.desiredDepots)
-  const stagedFiles = stagedFileLayout(changedFiles)
+  const stagedFiles = resumed?.stagedFiles ?? stagedFileLayout(changedFiles)
   await validateObstructions(options.outputDirectory, source, changed)
   const allocatedBytes = resumed
     ? await stagedAllocatedBytes(
@@ -355,20 +385,12 @@ async function prepareTransaction(
   const stagingRoot = join(transactionRoot, 'staging')
   const backupRoot = join(transactionRoot, 'backup')
   const journalPath = join(transactionRoot, 'journal.json')
-  const { oldMoves } = await planCommitActions(
-    options.outputDirectory,
-    source,
-    target,
-    changed,
-    [],
-    backupRoot,
-  )
   await assertTransactionSpace(
     installStateDirectory(options.dataRoot, options.outputDirectory),
     options.outputDirectory,
     requiredBytes,
     allocatedBytes,
-    oldMoves,
+    () => planOldMoves(options.outputDirectory, source, target, changed),
   )
   const journal: TransactionJournal = resumed
     ? {
@@ -397,6 +419,7 @@ async function prepareTransaction(
             .length - stagedFiles.length,
         oldMoves: [],
         installs: [],
+        modeChanges,
         obsoleteDirectories: [],
       }
   const journalContext: JournalContext = {
@@ -455,7 +478,10 @@ async function executeTransaction(
       staged,
       backupRoot,
     )
-    const fileCounts = committedFileCounts(source, target, actions)
+    const fileCounts = committedFileCounts(source, target, {
+      ...actions,
+      modeChanges: journalContext.journal.modeChanges,
+    })
     throwIfAborted(options.signal)
     options.onEvent?.({ type: 'phase', phase: 'committing' })
     const journal: TransactionJournal = {
@@ -493,23 +519,26 @@ async function executeTransaction(
 function committedFileCounts(
   source: Map<string, ProjectionEntry>,
   target: Map<string, ProjectionEntry>,
-  actions: Pick<TransactionJournal, 'oldMoves' | 'installs'>,
+  actions: Pick<TransactionJournal, 'oldMoves' | 'installs' | 'modeChanges'>,
 ): Pick<
   ApplicationTransactionResult,
   'filesAdded' | 'filesModified' | 'filesDeleted'
 > {
   const fileInstalls = actions.installs.filter((action) => !action.directory)
-  const filesModified = fileInstalls.filter((action) => {
-    const previous = source.get(manifestPathKey(action.path))
+  const modifiedInstalls = fileInstalls.filter(({ path }) => {
+    const previous = source.get(manifestPathKey(path))
     return previous !== undefined && !isDirectory(previous.file)
   }).length
-  const filesAdded = fileInstalls.length - filesModified
-  const movedRoots = actions.oldMoves.map(({ path }) => manifestPathKey(path))
+  const filesAdded = fileInstalls.length - modifiedInstalls
+  const filesModified = modifiedInstalls + (actions.modeChanges?.length ?? 0)
+  const movedRoots = new Set(
+    actions.oldMoves.map(({ path }) => manifestPathKey(path)),
+  )
   const filesDeleted = [...source].filter(([key, entry]) => {
     if (isDirectory(entry.file) || isUserConfig(entry.file)) return false
     const replacement = target.get(key)
     if (replacement && !isDirectory(replacement.file)) return false
-    return movedRoots.some((root) => key === root || key.startsWith(`${root}/`))
+    return hasPathOrAncestor(movedRoots, key)
   }).length
 
   return { filesAdded, filesModified, filesDeleted }
@@ -572,7 +601,7 @@ function throwTransactionFailure(
   if (filesystemErrorCode(failure.cause) === 'ENOSPC')
     throw new ApplicationTransactionError(
       'insufficient-space',
-      'Insufficient space while staging application',
+      'Insufficient disk space for the application transaction',
       { cause: failure.cause },
     )
   throw new ApplicationTransactionError(

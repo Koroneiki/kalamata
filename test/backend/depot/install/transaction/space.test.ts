@@ -52,7 +52,7 @@ for (const scenario of ['state-short', 'game-short', 'enough'] as const) {
       game,
       stagingBytes,
       allocatedStaging,
-      [{ path: 'old.bin', backup: 'backup/old.bin' }],
+      async () => [{ path: 'old.bin', backup: 'backup/old.bin' }],
     )
     if (scenario === 'enough') await expect(preflight).resolves.toBeUndefined()
     else

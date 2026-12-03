@@ -3,6 +3,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import {
   assertNoSymlinkTraversal,
   resolveManifestPath,
+  setExecutable,
   verifyFileSha1,
 } from '../filesystem.ts'
 import {
@@ -14,6 +15,7 @@ import { movePath } from './move-path.ts'
 import {
   isDirectory,
   isUserConfig,
+  hasPathOrAncestor,
   pathDepth,
   pathExists,
   removeNestedPaths,
@@ -34,33 +36,8 @@ export async function validateObstructions(
   source: Map<string, ProjectionEntry>,
   changed: ProjectionEntry[],
 ): Promise<void> {
-  for (const entry of changed) {
-    const info = await safeLstat(
-      resolveManifestPath(outputDirectory, entry.file.filename),
-    )
-    if (!info) continue
-    if (info.isSymbolicLink())
-      throw new ApplicationTransactionError(
-        'planning',
-        `Target path is a symbolic link: ${entry.file.filename}`,
-      )
-    if (
-      !source.has(entry.key) &&
-      info.isDirectory() &&
-      !isDirectory(entry.file)
-    )
-      await assertDirectoryIsManaged(
-        outputDirectory,
-        entry.file.filename,
-        source,
-      )
-    if (!isDirectory(entry.file) && info.isDirectory())
-      await assertDirectoryIsManaged(
-        outputDirectory,
-        entry.file.filename,
-        source,
-      )
-  }
+  for (const entry of changed)
+    await inspectReplacement(outputDirectory, source, entry)
 }
 
 export async function planCommitActions(
@@ -73,6 +50,31 @@ export async function planCommitActions(
 ): Promise<
   Pick<TransactionJournal, 'oldMoves' | 'installs' | 'obsoleteDirectories'>
 > {
+  const oldMoves = await planOldMoves(outputDirectory, source, target, changed)
+  const installs = planInstalls(changed, staged, backupRoot)
+  const replacedPaths = new Set(
+    installs
+      .filter((action) => !action.directory)
+      .map(({ path }) => manifestPathKey(path)),
+  )
+  const obsoleteDirectories = [...source.values()]
+    .flatMap((entry) =>
+      isDirectory(entry.file) &&
+      !target.has(entry.key) &&
+      !hasPathOrAncestor(replacedPaths, entry.key)
+        ? [normalizeManifestSeparators(entry.file.filename)]
+        : [],
+    )
+    .sort((left, right) => pathDepth(right) - pathDepth(left))
+  return { oldMoves, installs, obsoleteDirectories }
+}
+
+export async function planOldMoves(
+  outputDirectory: string,
+  source: Map<string, ProjectionEntry>,
+  target: Map<string, ProjectionEntry>,
+  changed: ProjectionEntry[],
+): Promise<TransactionJournal['oldMoves']> {
   const changedKeys = new Set(changed.map((entry) => entry.key))
   const oldPaths = await sourcePathsToMove(
     outputDirectory,
@@ -82,20 +84,10 @@ export async function planCommitActions(
   )
   await addChangedPathsToMove(outputDirectory, source, changed, oldPaths)
 
-  const roots = removeNestedPaths([...oldPaths])
-  const oldMoves = roots.map((relativePath) => ({
+  return removeNestedPaths([...oldPaths]).map((relativePath) => ({
     path: relativePath,
     backup: normalizeManifestSeparators(join('backup', relativePath)),
   }))
-  const installs = planInstalls(changed, staged, backupRoot)
-  const obsoleteDirectories = [...source.values()]
-    .flatMap((entry) =>
-      isDirectory(entry.file) && !target.has(entry.key)
-        ? [normalizeManifestSeparators(entry.file.filename)]
-        : [],
-    )
-    .sort((left, right) => pathDepth(right) - pathDepth(left))
-  return { oldMoves, installs, obsoleteDirectories }
 }
 
 async function sourcePathsToMove(
@@ -142,27 +134,35 @@ async function addChangedPathsToMove(
   oldPaths: Set<string>,
 ): Promise<void> {
   for (const entry of changed) {
-    const path = resolveManifestPath(outputDirectory, entry.file.filename)
-    const info = await safeLstat(path)
+    const info = await inspectReplacement(outputDirectory, source, entry)
     if (!info) continue
-    if (info.isSymbolicLink())
-      throw new ApplicationTransactionError(
-        'planning',
-        `Target path is a symbolic link: ${entry.file.filename}`,
-      )
-    if (!isDirectory(entry.file) && info.isDirectory()) {
-      await assertDirectoryIsManaged(
-        outputDirectory,
-        entry.file.filename,
-        source,
-      )
+    if (!isDirectory(entry.file) || !info.isDirectory())
       oldPaths.add(normalizeManifestSeparators(entry.file.filename))
-    } else if (isDirectory(entry.file) && !info.isDirectory()) {
-      oldPaths.add(normalizeManifestSeparators(entry.file.filename))
-    } else if (!isDirectory(entry.file)) {
-      oldPaths.add(normalizeManifestSeparators(entry.file.filename))
-    }
   }
+}
+
+async function inspectReplacement(
+  outputDirectory: string,
+  source: Map<string, ProjectionEntry>,
+  entry: ProjectionEntry,
+) {
+  const { filename } = entry.file
+  const info = await safeLstat(resolveManifestPath(outputDirectory, filename))
+  if (!info) return undefined
+  if (info.isSymbolicLink())
+    throw new ApplicationTransactionError(
+      'planning',
+      `Target path is a symbolic link: ${filename}`,
+    )
+  const installed = source.get(entry.key)
+  if (info.isFile() && installed && isUserConfig(installed.file))
+    throw new ApplicationTransactionError(
+      'planning',
+      `Cannot replace user configuration: ${filename}`,
+    )
+  if (!isDirectory(entry.file) && info.isDirectory())
+    await assertDirectoryIsManaged(outputDirectory, filename, source)
+  return info
 }
 
 function planInstalls(
@@ -255,6 +255,16 @@ async function commitFilesystem(
   }
   callbacks.testCrashAt?.('old-moved')
   await installNewPaths(transactionRoot, outputDirectory, journal, callbacks)
+  for (const { path, executable } of journal.modeChanges ?? []) {
+    await assertNoSymlinkTraversal(outputDirectory, path)
+    const live = resolveManifestPath(outputDirectory, path)
+    if (!(await safeLstat(live))?.isFile())
+      throw new ApplicationTransactionError(
+        'recovery',
+        `Cannot set executable mode on ${path}`,
+      )
+    await setExecutable(live, executable)
+  }
   await removeObsoleteDirectories(outputDirectory, journal)
 
   const committed = { ...journal, phase: 'filesystem-committed' as const }
@@ -332,7 +342,9 @@ async function removeObsoleteDirectories(
     await revalidateDestructivePath(outputDirectory, path)
     await rmdir(resolveManifestPath(outputDirectory, path)).catch((error) => {
       const code = filesystemErrorCode(error)
-      if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(code ?? '')) throw error
+      // Older journals can list a directory beneath a newly installed file.
+      if (!['ENOENT', 'ENOTDIR', 'ENOTEMPTY', 'EEXIST'].includes(code ?? ''))
+        throw error
     })
   }
 }
@@ -349,10 +361,16 @@ async function assertDirectoryIsManaged(
       const relativePath = normalizeManifestSeparators(
         relative(outputDirectory, path),
       )
-      if (!source.has(manifestPathKey(relativePath)))
+      const installed = source.get(manifestPathKey(relativePath))
+      if (!installed)
         throw new ApplicationTransactionError(
           'planning',
           `Cannot replace directory containing unrelated path: ${relativePath}`,
+        )
+      if (isUserConfig(installed.file))
+        throw new ApplicationTransactionError(
+          'planning',
+          `Cannot replace directory containing user configuration: ${relativePath}`,
         )
       if (entry.isSymbolicLink())
         throw new ApplicationTransactionError(

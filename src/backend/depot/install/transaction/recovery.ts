@@ -133,6 +133,11 @@ export async function getResumableApplicationTransaction(
   const entry = transactionDirectory(await readDirectoryIfExists(root))
   if (!entry) return null
   const journal = await readJournal(join(root, entry.name, 'journal.json'))
+  if (journal.id !== entry.name)
+    throw new ApplicationTransactionError(
+      'recovery',
+      'Transaction journal ID mismatch',
+    )
   assertJournalIdentity(journal, expectedAppId, outputDirectory)
   if (journal.phase !== 'staging') return null
   const progress = reconstructProgress(journal)
@@ -214,64 +219,44 @@ export async function hasCommitReadyApplicationTransaction(
 
 export async function archiveUnresolvedApplicationTransaction(
   outputDirectory: string,
+  expectedAppId: number,
   dataRoot: string,
 ): Promise<ApplicationDepotRecord[] | null> {
-  return withOutputLock(outputDirectory, dataRoot, () =>
-    archiveUnresolvedApplicationTransactionUnlocked(outputDirectory, dataRoot),
-  )
-}
-
-async function archiveUnresolvedApplicationTransactionUnlocked(
-  outputDirectory: string,
-  dataRoot: string,
-): Promise<ApplicationDepotRecord[] | null> {
-  const root = join(
-    installStateDirectory(dataRoot, outputDirectory),
-    'transactions',
-  )
-  const entries = (await readDirectoryIfExists(root)) ?? []
-  const pending = entries.filter((candidate) => candidate.isDirectory())
-  if (pending.length === 0)
-    return readRepairFallbackDesired(outputDirectory, dataRoot)
-  let desired: ApplicationDepotRecord[] | null = null
-  if (pending.length === 1)
-    try {
-      desired = (
-        await readJournal(join(root, pending[0]!.name, 'journal.json'))
-      ).desired
-    } catch {
-      // Repair falls back to the installed version while preserving evidence.
+  return withOutputLock(outputDirectory, dataRoot, async () => {
+    const stateRoot = installStateDirectory(dataRoot, outputDirectory)
+    const root = join(stateRoot, 'transactions')
+    const archiveRoot = join(stateRoot, 'repair-fallback')
+    const entries = (await readDirectoryIfExists(root)) ?? []
+    const pending = entries.filter((candidate) => candidate.isDirectory())
+    if (pending.length > 0) {
+      await mkdir(archiveRoot, { recursive: true })
+      for (const entry of pending)
+        await rename(join(root, entry.name), join(archiveRoot, entry.name))
     }
-  const archiveRoot = join(
-    installStateDirectory(dataRoot, outputDirectory),
-    'repair-fallback',
-  )
-  await mkdir(archiveRoot, { recursive: true })
-  for (const entry of pending)
-    await rename(join(root, entry.name), join(archiveRoot, entry.name))
-  return desired
+    return readRepairFallbackDesired(
+      archiveRoot,
+      outputDirectory,
+      expectedAppId,
+    )
+  })
 }
 
 async function readRepairFallbackDesired(
+  root: string,
   outputDirectory: string,
-  dataRoot: string,
+  expectedAppId: number,
 ): Promise<ApplicationDepotRecord[] | null> {
-  const root = join(
-    installStateDirectory(dataRoot, outputDirectory),
-    'repair-fallback',
-  )
-  let entries
+  const entries = await readDirectoryIfExists(root)
+  const candidates = entries?.filter((candidate) => candidate.isDirectory())
+  // An ambiguous set remains ambiguous on later Repair attempts.
+  if (candidates?.length !== 1) return null
+  const entry = candidates[0]!
   try {
-    entries = await readdir(root, { withFileTypes: true })
-  } catch (error) {
-    if (filesystemErrorCode(error) === 'ENOENT') return null
-    throw error
-  }
-  const entry = entries.find((candidate) => candidate.isDirectory())
-  if (!entry) return null
-  try {
-    return (await readJournal(join(root, entry.name, 'journal.json'))).desired
+    const journal = await readJournal(join(root, entry.name, 'journal.json'))
+    assertJournalIdentity(journal, expectedAppId, outputDirectory)
+    return journal.id === entry.name ? journal.desired : null
   } catch {
+    // Repair falls back to the installed version while preserving evidence.
     return null
   }
 }

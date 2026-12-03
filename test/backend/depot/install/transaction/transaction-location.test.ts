@@ -114,6 +114,31 @@ test('pauses and resumes staged bytes in appdata without creating game-side stat
   expect(await fs.readFile(join(game, 'game.bin'), 'utf8')).toBe('new')
 })
 
+test('same-volume planning does not scan paths that are only being removed', async () => {
+  const { game, dataRoot } = await fixture()
+  const obsolete = join(game, 'obsolete.bin')
+  await fs.writeFile(obsolete, 'old')
+  const installed = depot(10, '1', { 'obsolete.bin': 'old' })
+  const desired = depot(10, '2', { 'replacement.bin': 'new' })
+  const stats = spyOn(fs, 'lstat')
+  let inspectedBeforeStaging = false
+  try {
+    await run(game, [installed], [desired], {
+      dataRoot,
+      onEvent: (event) => {
+        if (event.type === 'phase' && event.phase === 'staging')
+          inspectedBeforeStaging = stats.mock.calls.some(
+            ([path]) => String(path) === obsolete,
+          )
+      },
+    })
+  } finally {
+    stats.mockRestore()
+  }
+  expect(inspectedBeforeStaging).toBe(false)
+  expect(await fs.readdir(game)).toEqual(['replacement.bin'])
+})
+
 test('cross-volume commits support removals and file/directory replacements', async () => {
   const { game, dataRoot } = await fixture()
   crossVolume(game, dataRoot)
@@ -139,6 +164,29 @@ test('cross-volume commits support removals and file/directory replacements', as
     'nested',
   )
 })
+
+for (const kind of ['reconcile', 'repair'] as const) {
+  test(`cross-volume ${kind} restores a missing managed file`, async () => {
+    const { game, dataRoot } = await fixture()
+    crossVolume(game, dataRoot)
+    const stats = await fs.stat(game)
+    const stat = spyOn(fs, 'stat')
+      .mockResolvedValueOnce({ ...stats, dev: 1 })
+      .mockResolvedValueOnce({ ...stats, dev: 2 })
+    const installed = depot(10, '1', { 'missing.bin': 'old' })
+    const desired =
+      kind === 'repair' ? installed : depot(10, '2', { 'missing.bin': 'new' })
+    try {
+      await run(game, [installed], [desired], { kind, dataRoot })
+    } finally {
+      stat.mockRestore()
+    }
+
+    expect(await fs.readFile(join(game, 'missing.bin'), 'utf8')).toBe(
+      kind === 'repair' ? 'old' : 'new',
+    )
+  })
+}
 
 for (const boundary of [
   'backup-copied',

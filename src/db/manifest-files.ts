@@ -116,13 +116,43 @@ export async function validateManagedManifest(
   storedPath: string,
   key?: Buffer,
 ): Promise<string> {
+  const { path } = await readManagedManifest(
+    dataRoot,
+    depotId,
+    manifestId,
+    storedPath,
+    key,
+  )
+  return path
+}
+
+export async function readManagedManifest(
+  dataRoot: string,
+  depotId: number,
+  manifestId: string,
+  storedPath: string,
+  key?: Buffer,
+  signal?: AbortSignal,
+): Promise<{ path: string; manifest: DepotManifest }> {
   const path = await resolveManagedManifest(
     dataRoot,
     depotId,
     manifestId,
     storedPath,
   )
-  const contents = await readFile(path)
+  const contents = await readFile(path, { signal })
+  return {
+    path,
+    manifest: parseManagedManifest(contents, depotId, manifestId, key),
+  }
+}
+
+export function parseManagedManifest(
+  contents: Buffer,
+  depotId: number,
+  manifestId: string,
+  key?: Buffer,
+): DepotManifest {
   const manifest: DepotManifest = key
     ? parseManifest(contents, key)
     : parseManifestEnvelope(contents)
@@ -130,5 +160,5 @@ export async function validateManagedManifest(
   if (key || !manifest.filenames_encrypted)
     validateManifest(manifest, depotId, manifestId)
   else validateManifestEnvelope(manifest, depotId, manifestId)
-  return path
+  return manifest
 }

@@ -1,8 +1,9 @@
 import { afterEach, expect, mock } from 'bun:test'
-import { mkdir, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { installStateDirectory } from '../../../src/backend/depot/install/internal-paths.ts'
 import type { ReconcileApplicationOptions } from '../../../src/backend/depot/depot-download-service.ts'
+import { parseManifest } from '../../../src/backend/depot/manifests/manifest-codec.ts'
 import { ApplicationTransactionError } from '../../../src/backend/depot/install/transaction/types.ts'
 import {
   getResumableApplicationTransaction,
@@ -17,7 +18,9 @@ import {
   DEPOTS,
   DLC_APP_ID,
   type DownloadQueueFixture,
+  addQueueManifest,
   deferred,
+  install,
   products,
   queueTest as test,
   setupDownloadQueue,
@@ -123,9 +126,54 @@ test('transfer exhaustion remains resumable and cancellable', async () => {
   ).resolves.toBeNull()
 })
 
+test('resume keeps the saved manifest after the public target advances', async () => {
+  const fixture = await setup()
+  const depot = DEPOTS[0]
+  let latestManifestId: string = depot.manifestId
+  const reconcileApplication = mock(
+    async (options: ReconcileApplicationOptions) => {
+      if (reconcileApplication.mock.calls.length > 1)
+        return successfulReconciliation(options)
+      await writeQueueStagingJournal(options)
+      throw new ApplicationTransactionError(
+        'transfer-exhausted',
+        'CDN unavailable',
+      )
+    },
+  )
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () =>
+        products(undefined, undefined, {
+          buildId: '123',
+          manifestId: latestManifestId,
+          changeId: 6,
+        }),
+      reconcileApplication,
+    },
+    fixture.database,
+  )
+
+  await queue.start({
+    appId: APP_ID,
+    installPath: fixture.installPath,
+    depotIds: [depot.depotId],
+  })
+  await waitForTerminal(queue)
+  expect(queue.getOperationState().status).toBe('resumable')
+  latestManifestId = '20'
+  await addQueueManifest(fixture.database, depot.depotId, latestManifestId)
+
+  expect(queue.resume()).toEqual({ accepted: true })
+  await waitForTerminal(queue)
+  expect(fixture.database.getInstalls(APP_ID)[0]?.installedManifestId).toBe(
+    depot.manifestId,
+  )
+})
+
 test('startup restores an explicitly paused download with its reserved path', async () => {
   const fixture = await setup()
-  const options = restoreOptions(fixture)
+  const options = await restoreOptions(fixture)
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
   await writeQueueStagingJournal(options, true)
 
@@ -162,7 +210,7 @@ test('startup restores an explicitly paused download with its reserved path', as
 
 test('startup pauses a download interrupted while running until resumed', async () => {
   const fixture = await setup()
-  const options = restoreOptions(fixture)
+  const options = await restoreOptions(fixture)
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
   await writeQueueStagingJournal(options, false, '12')
   const finish = deferred<void>()
@@ -269,7 +317,7 @@ test('shutdown preserves a downloading journal even when the transfer rejects wi
 test('startup leaves a queued paused journal under queue ownership', async () => {
   const fixture = await setup()
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
-  await writeQueueStagingJournal(restoreOptions(fixture), true)
+  await writeQueueStagingJournal(await restoreOptions(fixture), true)
   fixture.database.appendApplicationQueueItem({
     id: 'queued-paused',
     appId: APP_ID,
@@ -295,7 +343,7 @@ test('startup leaves a queued paused journal under queue ownership', async () =>
 test('removing queued paused work discards its journal first', async () => {
   const fixture = await setup()
   fixture.database.reserveInstallPath(APP_ID, fixture.installPath)
-  await writeQueueStagingJournal(restoreOptions(fixture), true)
+  await writeQueueStagingJournal(await restoreOptions(fixture), true)
   fixture.database.appendApplicationQueueItem({
     id: 'queued-paused',
     appId: APP_ID,
@@ -431,11 +479,14 @@ test('surfaces queued recovery failures one at a time', async () => {
 
 test('cleanup failure transitions to repair-required instead of staying active', async () => {
   const fixture = await setup()
+  const depot = DEPOTS[0]
+  await install(fixture, depot)
   const entered = deferred<void>()
   const queue = new DownloadQueueCoordinator(
     {
       getProductInfoWithDlc: async () => products(),
       reconcileApplication: async (options) => {
+        if (options.kind === 'repair') return successfulReconciliation(options)
         const transaction = join(
           installStateDirectory(fixture.database.dataRoot, fixture.installPath),
           'transactions',
@@ -470,15 +521,59 @@ test('cleanup failure transitions to repair-required instead of staying active',
     status: 'repair-required',
     appId: APP_ID,
   })
+
+  await queue.repairApplication({ appId: APP_ID })
+  await waitForTerminal(queue)
+  expect(queue.getOperationState().status).toBe('completed')
+  expect(fixture.database.getInstalls(APP_ID)[0]?.installedManifestId).toBe(
+    depot.manifestId,
+  )
 })
 
-function restoreOptions(
-  fixture: DownloadQueueFixture,
-): ReconcileApplicationOptions {
+test('repair falls back to the installed manifest if the journal target is unavailable', async () => {
+  const fixture = await setup()
   const depot = DEPOTS[0]
-  const manifest = fixture.database
+  await install(fixture, depot)
+  const options = await restoreOptions(fixture)
+  options.desiredDepots[0]!.manifestId = '20'
+  await writeQueueStagingJournal(options)
+  const path = join(
+    installStateDirectory(options.dataRoot, options.outputDirectory),
+    'transactions',
+    'queue-resume',
+    'journal.json',
+  )
+  const saved = JSON.parse(await readFile(path, 'utf8'))
+  await writeFile(path, JSON.stringify({ ...saved, phase: 'ready' }))
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: successfulReconciliation,
+    },
+    fixture.database,
+  )
+  queue.markRepairRequired(APP_ID, fixture.installPath)
+
+  await queue.repairApplication({ appId: APP_ID })
+  await waitForTerminal(queue)
+  expect(queue.getOperationState().status).toBe('completed')
+  expect(fixture.database.getInstalls(APP_ID)[0]?.installedManifestId).toBe(
+    depot.manifestId,
+  )
+})
+
+async function restoreOptions(
+  fixture: DownloadQueueFixture,
+): Promise<ReconcileApplicationOptions> {
+  const depot = DEPOTS[0]
+  const row = fixture.database
     .getManifestRows(depot.depotId)
     .find(({ manifestId }) => manifestId === depot.manifestId)!
+  const depotKey = Buffer.from(depot.key, 'hex')
+  const manifest = parseManifest(
+    await readFile(join(fixture.database.dataRoot, row.relativePath)),
+    depotKey,
+  )
   return {
     dataRoot: fixture.database.dataRoot,
     kind: 'download',
@@ -490,8 +585,8 @@ function restoreOptions(
         depotId: depot.depotId,
         ownerAppId: APP_ID,
         manifestId: depot.manifestId,
-        manifestPath: join(fixture.database.dataRoot, manifest.relativePath),
-        depotKey: Buffer.from(depot.key, 'hex'),
+        manifest,
+        depotKey,
       },
     ],
     reconcile: async () => {},

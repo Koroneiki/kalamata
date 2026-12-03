@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
 import {
   lstat,
   mkdir,
@@ -9,7 +10,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { installStateDirectory } from '../../../../../src/backend/depot/install/internal-paths.ts'
 import {
   ApplicationTransactionError,
@@ -32,6 +33,10 @@ import {
   OutputLockBusyError,
 } from '../../../../../src/backend/depot/install/output-lock.ts'
 import { HttpStatusError } from '../../../../../src/backend/depot/transfer/chunk-http.ts'
+import {
+  readJournal,
+  writeJournal,
+} from '../../../../../src/backend/depot/install/transaction/journal.ts'
 import { depot, enospcClient, fakeClient, run } from './transaction-fixtures.ts'
 
 let directory: string | undefined
@@ -75,6 +80,26 @@ describe('application filesystem transactions', () => {
       kind: 'insufficient-space',
     })
     expect(await text('game.bin')).toBe('old')
+  })
+
+  test('honors cancellation before a metadata-only reconciliation', async () => {
+    directory = await tempDirectory()
+    const installed = depot(10, '1', { 'game.bin': 'same' })
+    const wanted = depot(10, '2', { 'game.bin': 'same' })
+    await writeFile(join(directory, 'game.bin'), 'same')
+    const controller = new AbortController()
+    const reconcile = mock(async () => {})
+
+    await expect(
+      run(directory, [installed], [wanted], {
+        signal: controller.signal,
+        reconcile,
+        onEvent: (event) => {
+          if (event.type === 'progress') controller.abort()
+        },
+      }),
+    ).rejects.toMatchObject({ kind: 'cancellation' })
+    expect(reconcile).not.toHaveBeenCalled()
   })
 
   test('installs, updates, removes, and preserves unrelated files in one transaction', async () => {
@@ -255,6 +280,166 @@ describe('application filesystem transactions', () => {
     expect(updated.client.downloadChunk).not.toHaveBeenCalled()
   })
 
+  test('an update does not hash a whole live file with the wrong size', async () => {
+    directory = await tempDirectory()
+    await writeFile(join(directory, 'game.bin'), 'old')
+    const installed = depot(10, '1', { 'game.bin': 'old' })
+    const updated = depot(10, '2', { 'game.bin': 'larger' })
+    const streams = spyOn(fs, 'createReadStream').mockImplementation(() => {
+      throw Object.assign(new Error('Unexpected full-file read'), {
+        code: 'EIO',
+      })
+    })
+    try {
+      await run(directory, [installed], [updated])
+    } finally {
+      streams.mockRestore()
+    }
+    expect(await text('game.bin')).toBe('larger')
+  })
+
+  test('a same-size patch stages changed chunks without hashing the entire old file', async () => {
+    directory = await tempDirectory()
+    const path = join(directory, 'game.bin')
+    const installed = depot(10, '1', { 'game.bin': 'aaaabbbb' })
+    const updated = depot(
+      10,
+      '2',
+      { 'game.bin': 'aaaacccc' },
+      fakeClient({ retained: 'aaaa', patch: 'cccc' }),
+    )
+    const twoChunks = (last: string) => {
+      const { files } = depot(10, '3', { first: 'aaaa', last }).manifest
+      return [files[0]!.chunks[0]!, { ...files[1]!.chunks[0]!, offset: '4' }]
+    }
+    installed.manifest.files[0]!.chunks = twoChunks('bbbb')
+    updated.manifest.files[0]!.chunks = twoChunks('cccc')
+    await writeFile(path, 'aaaabbbb')
+    const readStream = fs.createReadStream
+    const streams = spyOn(fs, 'createReadStream').mockImplementation(
+      (source, options) => {
+        if (String(source) === path)
+          throw Object.assign(new Error('Unexpected full-file read'), {
+            code: 'EIO',
+          })
+        return readStream(source, options)
+      },
+    )
+    try {
+      const result = await run(directory, [installed], [updated])
+      expect(result.networkBytes).toBe('4')
+    } finally {
+      streams.mockRestore()
+    }
+    expect(await text('game.bin')).toBe('aaaacccc')
+
+    // The chunk probe alone cannot establish that all bytes match the target.
+    await writeFile(path, 'xxxxcccc')
+    await run(directory, [installed], [updated])
+    expect(await text('game.bin')).toBe('aaaacccc')
+
+    const alreadyUpdated = await run(directory, [installed], [updated])
+    expect(alreadyUpdated.transactionId).toBeNull()
+  })
+
+  test.skipIf(process.platform === 'win32')(
+    'a mode-only change survives interruption without rewriting file content',
+    async () => {
+      directory = await tempDirectory()
+      const path = join(directory, 'game.bin')
+      const installed = depot(10, '1', { 'game.bin': 'unchanged' })
+      const updated = depot(
+        10,
+        '2',
+        { 'game.bin': 'unchanged' },
+        fakeClient({}),
+      )
+      updated.manifest.files[0]!.flags = 32
+      await writeFile(path, 'unchanged', { mode: 0o644 })
+      const original = await lstat(path)
+      const controller = new AbortController()
+      await expect(
+        run(directory, [installed], [updated], {
+          signal: controller.signal,
+          onEvent: (event) => {
+            if (event.type === 'phase' && event.phase === 'staging')
+              controller.abort(
+                Object.assign(new Error('pause'), { name: 'PauseError' }),
+              )
+          },
+        }),
+      ).rejects.toMatchObject({ kind: 'cancellation' })
+      expect((await lstat(path)).mode & 0o111).toBe(0)
+      await expect(
+        run(directory, [installed], [updated], {
+          testCrashAt: (at) => {
+            if (at === 'filesystem-committed') throw new Error('process crash')
+          },
+        }),
+      ).rejects.toThrow()
+
+      await recoverApplicationTransaction(directory, {
+        appId: 100,
+        dataRoot: directory,
+        reconcile: async () => {},
+      })
+      const current = await lstat(path)
+      expect(current.mode & 0o111).toBe(0o111)
+      expect(current.ino).toBe(original.ino)
+      expect(await text('game.bin')).toBe('unchanged')
+    },
+  )
+
+  test('a directory replacement preserves user-owned configurations', async () => {
+    directory = await tempDirectory()
+    const config = 'tree/nested/settings.cfg'
+    const path = join(directory, config)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, 'saved settings')
+    const installed = depot(10, '1', { [config]: 'default' })
+    installed.manifest.files[0]!.flags = 1
+    const updated = depot(10, '2', { tree: 'replacement' })
+    await expect(run(directory, [installed], [updated])).rejects.toMatchObject({
+      kind: 'planning',
+    })
+    expect(await text(config)).toBe('saved settings')
+  })
+
+  test('recovers a nested directory replacement with obsolete paths in a legacy journal', async () => {
+    directory = await tempDirectory()
+    const old = 'tree/nested/old.bin'
+    const path = join(directory, old)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, 'old')
+    const installed = depot(10, '1', { [old]: 'old' })
+    const updated = depot(10, '2', { tree: 'replacement' })
+    await expect(
+      run(directory, [installed], [updated], {
+        testCrashAt: (at) => {
+          if (at === 'some-new-installed') throw new Error('process crash')
+        },
+      }),
+    ).rejects.toThrow()
+
+    const [id] = await transactionEntries()
+    const journalPath = statePath('transactions', id!, 'journal.json')
+    const journal = await readJournal(journalPath)
+    expect(journal.obsoleteDirectories).toEqual([])
+    await writeJournal(journalPath, {
+      ...journal,
+      obsoleteDirectories: ['tree/nested'],
+    })
+    const reconcile = mock(async () => {})
+    await recoverApplicationTransaction(directory, {
+      appId: 100,
+      dataRoot: directory,
+      reconcile,
+    })
+    expect(reconcile).toHaveBeenCalledTimes(1)
+    expect(await text('tree')).toBe('replacement')
+    expect(await transactionEntries()).toEqual([])
+  })
+
   test('preserves UserConfig through update, repair, and removal', async () => {
     directory = await tempDirectory()
     const installed = depot(10, '1', { 'settings.cfg': 'default' })
@@ -294,6 +479,19 @@ describe('application filesystem transactions', () => {
 
     await run(directory, [userOwned, overriding], [])
     expect(await exists('settings.cfg')).toBe(false)
+  })
+
+  test('refreshes an edited versioned config even when the new template is identical', async () => {
+    directory = await tempDirectory()
+    const installed = depot(10, '1', { 'config.ini': 'default' })
+    const desired = depot(10, '2', { 'config.ini': 'default' })
+    installed.manifest.files[0]!.flags = 2
+    desired.manifest.files[0]!.flags = 2
+    await writeFile(join(directory, 'config.ini'), 'changed')
+
+    await run(directory, [installed], [desired])
+
+    expect(await text('config.ini')).toBe('default')
   })
 
   test('trusts a valid completion ledger without downloading the staged chunk', async () => {
@@ -575,6 +773,50 @@ describe('application filesystem transactions', () => {
     ])
   })
 
+  test('uses the refreshed server list for later chunks after mixed failures', async () => {
+    directory = await tempDirectory()
+    const desired = depot(
+      10,
+      '1',
+      Object.fromEntries(
+        Array.from({ length: 16 }, (_, index) => [
+          `file-${index}`,
+          String(index),
+        ]),
+      ),
+    )
+    let serverRequestCount = 0
+    desired.client.getContentServers = async () => ({
+      servers:
+        ++serverRequestCount === 1
+          ? [{ Host: 'missing' }, { Host: 'busy' }]
+          : [{ Host: 'working' }],
+    })
+    const original = desired.client.downloadChunk
+    const initialChunks = new Set<string>()
+    desired.client.downloadChunk = async (
+      appId,
+      depotId,
+      sha,
+      server,
+      signal,
+      size,
+    ) => {
+      if (server.Host !== 'working') {
+        initialChunks.add(sha)
+        if (server.Host === 'missing') throw new HttpStatusError(404)
+        throw new HttpStatusError(503)
+      }
+      return original(appId, depotId, sha, server, signal, size)
+    }
+
+    await run(directory, [], [desired])
+
+    expect(serverRequestCount).toBe(2)
+    expect(initialChunks.size).toBeLessThan(16)
+    expect(await text('file-15')).toBe('15')
+  })
+
   test('prefers the least-loaded content server', async () => {
     directory = await tempDirectory()
     const desired = depot(10, '1', { 'game.bin': 'new' })
@@ -776,10 +1018,12 @@ describe('application filesystem transactions', () => {
 
     const first = await archiveUnresolvedApplicationTransaction(
       directory,
+      100,
       directory,
     )
     const second = await archiveUnresolvedApplicationTransaction(
       directory,
+      100,
       directory,
     )
     expect(second).toEqual(first)
@@ -799,7 +1043,7 @@ describe('application filesystem transactions', () => {
 
     try {
       await expect(
-        archiveUnresolvedApplicationTransaction(directory, directory),
+        archiveUnresolvedApplicationTransaction(directory, 100, directory),
       ).rejects.toThrow('already using')
       await expect(
         discardPrecommitApplicationTransaction(directory, directory),
@@ -927,13 +1171,16 @@ describe('application filesystem transactions', () => {
     await mkdir(statePath('transactions/other'))
 
     expect(
-      await archiveUnresolvedApplicationTransaction(directory, directory),
+      await archiveUnresolvedApplicationTransaction(directory, 100, directory),
     ).toBeNull()
     expect(await transactionEntries()).toEqual([])
     expect((await readdir(statePath('repair-fallback'))).sort()).toEqual([
       'other',
       'resume-test',
     ])
+    await expect(
+      archiveUnresolvedApplicationTransaction(directory, 100, directory),
+    ).resolves.toBeNull()
   })
 
   test('malformed recovery journal leaves live files and backups untouched', async () => {

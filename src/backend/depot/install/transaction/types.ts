@@ -176,6 +176,11 @@ export interface InstallAction {
   expectedSha1?: string
 }
 
+export interface ModeChange {
+  path: string
+  executable: boolean
+}
+
 export interface StagedFileLayout {
   path: string
   size: string
@@ -214,6 +219,7 @@ export interface TransactionJournal {
   retainedFileCount?: number
   oldMoves: OldMove[]
   installs: InstallAction[]
+  modeChanges?: ModeChange[]
   obsoleteDirectories: string[]
 }
 

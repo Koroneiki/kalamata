@@ -84,7 +84,7 @@ export class SteamService {
     appId: number,
     plan: ApplicationPlan,
   ): Promise<ApplicationOperationPreview> {
-    return previewApplicationOperation(appId, plan, this.#downloads)
+    return previewApplicationOperation(appId, plan)
   }
 
   // fallow-ignore-next-line unused-class-member

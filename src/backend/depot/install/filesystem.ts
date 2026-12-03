@@ -3,10 +3,8 @@ import { createHash } from 'node:crypto'
 import { chmod, lstat, mkdir, open, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { canonicalManifestPath } from '../manifests/manifest-utils.ts'
-import type { ManifestChunk, ManifestFile } from '../manifests/types.ts'
+import type { ManifestChunk } from '../manifests/types.ts'
 import { filesystemErrorCode } from './transaction/types.ts'
-
-const EXECUTABLE = 32
 
 export function resolveManifestPath(root: string, filename: string): string {
   const normalized = canonicalManifestPath(filename)
@@ -77,6 +75,30 @@ export async function writeChunk(
   }
 }
 
+export async function readChunk(
+  path: string,
+  chunk: ManifestChunk,
+): Promise<Buffer | undefined> {
+  const data = Buffer.alloc(Number(chunk.cb_original))
+  const handle = await open(path, 'r')
+  try {
+    let read = 0
+    while (read < data.length) {
+      const { bytesRead } = await handle.read(
+        data,
+        read,
+        data.length - read,
+        Number(chunk.offset) + read,
+      )
+      if (bytesRead === 0) return undefined
+      read += bytesRead
+    }
+    return data
+  } finally {
+    await handle.close()
+  }
+}
+
 async function writeExactly(
   handle: import('node:fs/promises').FileHandle,
   buffer: Buffer,
@@ -98,13 +120,12 @@ async function writeExactly(
 
 export async function setExecutable(
   path: string,
-  file: ManifestFile,
+  executable: boolean,
 ): Promise<void> {
   if (process.platform === 'win32') return
   const mode = (await stat(path)).mode
   const executeMask = 0o111
-  const desired =
-    file.flags & EXECUTABLE ? mode | executeMask : mode & ~executeMask
+  const desired = executable ? mode | executeMask : mode & ~executeMask
   if (desired !== mode) await chmod(path, desired)
 }
 
