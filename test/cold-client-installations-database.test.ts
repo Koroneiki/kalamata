@@ -65,10 +65,31 @@ describe('ColdClient installation storage', () => {
       configuredAt: 2000,
     }
     db.replaceColdClientInstallation(replaced)
-    expect(db.getColdClientInstallations()).toEqual([replaced])
+    expect(db.getColdClientInstallation(installation.appId)).toEqual(replaced)
 
     db.deleteColdClientInstallation(installation.appId)
     expect(db.getColdClientInstallation(installation.appId)).toBeNull()
+  })
+
+  test('reads cleanup metadata after a newer schema drops the GSE fields', async () => {
+    const db = await openDatabase()
+    db.addLibraryEntry(installation.appId)
+    db.replaceColdClientInstallation(installation)
+    db.addLibraryEntry(11)
+    db.replaceColdClientInstallation({ ...installation, appId: 11 })
+    db.addLibraryEntry(12)
+    db.sqlite.exec(`
+      CREATE TABLE newer_cold_client_installations AS
+        SELECT app_id, gbe_asset_id FROM cold_client_installations;
+      DROP TABLE cold_client_installations;
+      ALTER TABLE newer_cold_client_installations RENAME TO cold_client_installations;
+    `)
+
+    expect(db.getReferencedGbeAssetIds()).toEqual(
+      new Set([installation.gbeAssetId]),
+    )
+    expect(db.hasColdClientInstallation(installation.appId)).toBe(true)
+    expect(db.hasColdClientInstallation(12)).toBe(false)
   })
 
   test('replaces only the exact expected installation record', async () => {
@@ -97,7 +118,7 @@ describe('ColdClient installation storage', () => {
 
     db.removeLibraryEntry(installation.appId)
 
-    expect(db.getColdClientInstallations()).toEqual([])
+    expect(db.hasColdClientInstallation(installation.appId)).toBe(false)
     expect(db.sqlite.query('PRAGMA foreign_key_check').all()).toEqual([])
   })
 
@@ -148,7 +169,7 @@ describe('ColdClient installation storage', () => {
         steamApiRelativePath: null,
       }),
     ).toThrow()
-    expect(db.getColdClientInstallations()).toEqual([])
+    expect(db.getColdClientInstallation(installation.appId)).toBeNull()
 
     db.replaceColdClientInstallation(installation)
     db.sqlite

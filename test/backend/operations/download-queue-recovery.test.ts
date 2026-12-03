@@ -7,6 +7,7 @@ import { parseManifest } from '../../../src/backend/depot/manifests/manifest-cod
 import { ApplicationTransactionError } from '../../../src/backend/depot/install/transaction/types.ts'
 import {
   getResumableApplicationTransaction,
+  hasRepairFallback,
   recoverApplicationTransaction,
 } from '../../../src/backend/depot/install/transaction/recovery.ts'
 import {
@@ -560,6 +561,64 @@ test('repair falls back to the installed manifest if the journal target is unava
   expect(fixture.database.getInstalls(APP_ID)[0]?.installedManifestId).toBe(
     depot.manifestId,
   )
+})
+
+test('a saved repair recovers from an unreadable commit-ready journal after restart', async () => {
+  const fixture = await setup()
+  const depot = DEPOTS[0]
+  await install(fixture, depot)
+  const stateRoot = installStateDirectory(
+    fixture.database.dataRoot,
+    fixture.installPath,
+  )
+  const transaction = join(stateRoot, 'transactions', 'interrupted')
+  await mkdir(transaction, { recursive: true })
+  await writeFile(join(transaction, 'commit-ready'), '')
+  await writeFile(join(transaction, 'journal.json'), '{broken')
+  fixture.database.appendApplicationQueueItem({
+    id: 'queued-repair',
+    kind: 'repair',
+    appId: APP_ID,
+    installPath: fixture.installPath,
+    depotIds: [],
+    createdAt: 1,
+  })
+
+  await expect(
+    recoverApplicationTransaction(fixture.installPath, {
+      dataRoot: fixture.database.dataRoot,
+      appId: APP_ID,
+      reconcile: async () => {},
+    }),
+  ).rejects.toThrow('Malformed journal')
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: async (options) => {
+        expect(
+          await readFile(
+            join(stateRoot, 'repair-fallback', 'interrupted', 'journal.json'),
+            'utf8',
+          ),
+        ).toBe('{broken')
+        return successfulReconciliation(options)
+      },
+    },
+    fixture.database,
+  )
+  queue.markRepairRequired(APP_ID, fixture.installPath)
+  await queue.startPending()
+  await waitForTerminal(queue)
+
+  expect(queue.getOperationState().status).toBe('completed')
+  expect(queue.getDownloadQueue().pending).toEqual([])
+  expect(queue.getDownloadQueue().repairRequiredAppIds).toEqual([])
+  expect(fixture.database.getInstalls(APP_ID)[0]?.installedManifestId).toBe(
+    depot.manifestId,
+  )
+  expect(
+    await hasRepairFallback(fixture.installPath, fixture.database.dataRoot),
+  ).toBe(false)
 })
 
 async function restoreOptions(

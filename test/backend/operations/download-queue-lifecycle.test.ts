@@ -337,6 +337,74 @@ test('blocks new queue acceptance while an app is being removed', async () => {
   await expect(start).rejects.toThrow('App is not in library')
 })
 
+test('blocks library removal while a claimed download is preparing to start', async () => {
+  const fixture = await setup()
+  const nextAppId = APP_ID + 1
+  const firstStarted = deferred<void>()
+  const finishFirst = deferred<void>()
+  const attemptedRemoval = deferred<string | null>()
+  const secondFinished = deferred<'completed' | 'failed'>()
+  fixture.database.addLibraryEntry(nextAppId)
+
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: async (options) => {
+        if (options.appId === APP_ID) {
+          firstStarted.resolve()
+          await finishFirst.promise
+        }
+        return successfulReconciliation(options)
+      },
+    },
+    fixture.database,
+    undefined,
+    undefined,
+    (event) => {
+      if (event.appId !== nextAppId) return
+      if (event.event === 'operation.started') {
+        void queue
+          .runWhileAppIdle(nextAppId, () =>
+            fixture.database.removeLibraryEntry(nextAppId),
+          )
+          .then(
+            () => attemptedRemoval.resolve(null),
+            (error: Error) => attemptedRemoval.resolve(error.message),
+          )
+      }
+      if (event.event === 'operation.completed')
+        secondFinished.resolve('completed')
+      if (event.event === 'operation.failed') secondFinished.resolve('failed')
+    },
+  )
+
+  try {
+    await queue.start({
+      appId: APP_ID,
+      installPath: fixture.installPath,
+      depotIds: [DEPOTS[0].depotId],
+    })
+    await firstStarted.promise
+    await queue.start({
+      appId: nextAppId,
+      installPath: join(fixture.root, 'second-game'),
+      depotIds: [DEPOTS[0].depotId],
+    })
+    finishFirst.resolve()
+
+    expect(await attemptedRemoval.promise).toBe(
+      'This application is already in Downloads',
+    )
+    expect(await secondFinished.promise).toBe('completed')
+    expect(
+      fixture.database.getLibraryEntry(nextAppId)?.hasInstalledDepots,
+    ).toBe(true)
+  } finally {
+    finishFirst.resolve()
+    await queue.shutdown()
+  }
+})
+
 test('start returns active operation state before product planning completes', async () => {
   const fixture = await setup()
   const planningStarted = deferred<void>()

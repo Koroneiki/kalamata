@@ -42,6 +42,18 @@ afterEach(async () => {
   root = undefined
 })
 
+test('reports ColdClient as unsupported without initializing its cache on macOS', async () => {
+  root = await mkdtemp(join(tmpdir(), 'kalamata-cold-client-unsupported-'))
+  const service = new ColdClientDependencyService(root, { platform: 'darwin' })
+
+  await expect(service.getStatus()).resolves.toMatchObject({
+    supported: false,
+    dependencies: [],
+    loginDirectory: null,
+  })
+  expect(await readdir(root)).toEqual([])
+})
+
 test('checks exact release assets without downloading them', async () => {
   const fixture = await createFixture()
 

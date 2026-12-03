@@ -20,6 +20,7 @@ import { z } from 'zod'
 import {
   canonicalizeInstallDirectory,
   depotKeyFromHex,
+  savedInstallPathComparisonKey,
   validateId,
   validateManifestId,
 } from './validation.ts'
@@ -298,15 +299,22 @@ export class KalamataDatabase {
       })
   }
 
-  // Used through startup wiring and narrow ColdClient service contracts.
-  // fallow-ignore-next-line unused-class-member
-  getColdClientInstallations(): ColdClientInstallation[] {
-    return this.sqlite
-      .query<ColdClientInstallationRow, []>(
-        'SELECT app_id AS appId, loader_architecture AS loaderArchitecture, executable_relative_path AS executableRelativePath, steam_api_relative_path AS steamApiRelativePath, launch_arguments AS launchArguments, launch_argument_source AS launchArgumentSource, gbe_asset_id AS gbeAssetId, gse_asset_id AS gseAssetId, generated_depot_fingerprint AS generatedDepotFingerprint, managed_core_files AS managedCoreFiles, configured_at AS configuredAt FROM cold_client_installations ORDER BY app_id',
+  getReferencedGbeAssetIds(): Set<number> {
+    const rows = this.sqlite
+      .query<{ assetId: number }, []>(
+        'SELECT DISTINCT gbe_asset_id AS assetId FROM cold_client_installations',
       )
       .all()
-      .map(parseColdClientInstallationRow)
+    return new Set(rows.map(({ assetId }) => assetId))
+  }
+
+  hasColdClientInstallation(appId: number): boolean {
+    validateId(appId, 'appId')
+    return (
+      this.sqlite
+        .query('SELECT 1 FROM cold_client_installations WHERE app_id = ?')
+        .get(appId) !== null
+    )
   }
 
   getColdClientInstallation(appId: number): ColdClientInstallation | null {
@@ -393,15 +401,15 @@ export class KalamataDatabase {
     const own = this.getLibraryEntry(appId)
     if (!own) throw new Error('App is not in library')
     if (own.installPath) {
-      const locked = await canonicalizeInstallDirectory(own.installPath)
-      if (locked.comparisonKey !== requested.comparisonKey) {
+      const locked = await savedInstallPathComparisonKey(own.installPath)
+      if (locked !== requested.comparisonKey) {
         throw new Error('An installed app cannot change its install path')
       }
     }
     for (const entry of this.getLibrary()) {
       if (entry.appId === appId || !entry.installPath) continue
-      const existing = await canonicalizeInstallDirectory(entry.installPath)
-      if (existing.comparisonKey === requested.comparisonKey) {
+      const existing = await savedInstallPathComparisonKey(entry.installPath)
+      if (existing === requested.comparisonKey) {
         throw new Error('Install path is already used by another app')
       }
     }

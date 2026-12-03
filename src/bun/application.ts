@@ -187,7 +187,6 @@ const coldClient = new ColdClientService(
       }),
   },
 )
-let coldClientDependenciesReady = false
 let queue: DownloadQueueCoordinator
 // Recovery runs before BrowserWindow attaches the RPC transport.
 const systemPlatform: DepotPlatform =
@@ -413,7 +412,10 @@ const rpc = BrowserView.defineRPC<AppRpc>({
           )
         }
         return queue.runWhileAppIdle(appId, async () => {
-          if (database.getColdClientInstallation(appId)) {
+          if (
+            process.platform === 'win32' &&
+            database.hasColdClientInstallation(appId)
+          ) {
             await coldClient.remove(appId)
           }
           database.removeLibraryEntry(appId)
@@ -580,22 +582,22 @@ Electrobun.events.on(
   },
 )
 
-startup = (async () => {
+async function initializeColdClientDependencies(): Promise<boolean> {
+  if (process.platform !== 'win32') return false
   try {
-    await coldClientDependencies.initialize(
-      new Set(
-        database
-          .getColdClientInstallations()
-          .map((installation) => installation.gbeAssetId),
-      ),
-    )
-    coldClientDependenciesReady = true
+    await coldClientDependencies.initialize(database.getReferencedGbeAssetIds())
+    return true
   } catch (error) {
     diagnostics.error({
       event: 'cold-client-dependencies.initialization-failed',
       error: error instanceof Error ? error : new Error(String(error)),
     })
+    return false
   }
+}
+
+startup = (async () => {
+  const coldClientDependenciesReady = await initializeColdClientDependencies()
   // Recover commits before restoring one staging operation; surface any repair
   // requirements only after resumable work has claimed the singleton queue.
   const recoveryFailures: Array<{ appId: number; installPath: string }> = []
@@ -673,12 +675,12 @@ startup = (async () => {
   for (const recoveryFailure of recoveryFailures)
     queue.markRepairRequired(recoveryFailure.appId, recoveryFailure.installPath)
   await queue.startPending()
-  if (process.platform === 'win32' && coldClientDependenciesReady) {
+  if (coldClientDependenciesReady) {
     void coldClientDependencies.checkForUpdatesOnStartup()
   }
   void applicationUpdate.checkAndStage()
   updateTimer = setInterval(() => {
-    if (process.platform === 'win32' && coldClientDependenciesReady)
+    if (coldClientDependenciesReady)
       void coldClientDependencies.checkForUpdatesOnStartup()
     void applicationUpdate.checkAndStage()
   }, automaticCheckIntervalMs)

@@ -155,6 +155,15 @@ export class ColdClientDependencyService {
   }
 
   async getStatus(): Promise<ColdClientDependencyStatus> {
+    if (this.#platform !== 'win32') {
+      return {
+        supported: false,
+        dependencies: [],
+        lastCheckedAt: null,
+        loginFileExists: false,
+        loginDirectory: null,
+      }
+    }
     this.assertInitialized()
     if (this.#check) return this.#check
     return this.buildStatus()

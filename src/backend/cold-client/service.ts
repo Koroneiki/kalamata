@@ -594,7 +594,10 @@ export class ColdClientService {
   }
 
   async hasRecoveryJournal(installRoot: string) {
-    return hasColdClientRecoveryJournal(installRoot, this.database.dataRoot)
+    return (
+      this.#platform === 'win32' &&
+      (await hasColdClientRecoveryJournal(installRoot, this.database.dataRoot))
+    )
   }
 
   private assertSupported(): void {

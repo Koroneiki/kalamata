@@ -23,6 +23,27 @@ export function depotKeyFromHex(value: string): Buffer {
   return Buffer.from(depotKeyHexSchema.parse(value), 'hex')
 }
 
+function installPathComparisonKey(path: string): string {
+  return process.platform === 'darwin' || process.platform === 'win32'
+    ? path.toLowerCase()
+    : path
+}
+
+export async function savedInstallPathComparisonKey(
+  path: string,
+): Promise<string> {
+  const resolved = await realpath(path).catch(
+    (error: NodeJS.ErrnoException) => {
+      // Keep an unavailable folder reserved under its last known canonical path.
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? '')) {
+        return path
+      }
+      throw error
+    },
+  )
+  return installPathComparisonKey(resolved)
+}
+
 export async function canonicalizeInstallDirectory(
   path: string,
   allowMissing = false,
@@ -47,9 +68,7 @@ export async function canonicalizeInstallDirectory(
         path: join(parent.path, name),
         comparisonKey: join(
           parent.comparisonKey,
-          process.platform === 'darwin' || process.platform === 'win32'
-            ? name.toLowerCase()
-            : name,
+          installPathComparisonKey(name),
         ),
       }
     }
@@ -61,9 +80,6 @@ export async function canonicalizeInstallDirectory(
   await access(canonicalPath, constants.W_OK)
   return {
     path: canonicalPath,
-    comparisonKey:
-      process.platform === 'darwin' || process.platform === 'win32'
-        ? canonicalPath.toLowerCase()
-        : canonicalPath,
+    comparisonKey: installPathComparisonKey(canonicalPath),
   }
 }

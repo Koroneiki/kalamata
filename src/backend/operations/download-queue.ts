@@ -165,6 +165,7 @@ export class DownloadQueueCoordinator {
   #shuttingDown = false
   #acceptanceQueue: Promise<void> = Promise.resolve()
   #pumpPromise: Promise<QueuePreparationFailure | undefined> | undefined
+  #preparingAppId: number | undefined
   #controlPromise: Promise<unknown> | undefined
   #runGeneration = 0
   #transactionId: string | undefined
@@ -232,16 +233,7 @@ export class DownloadQueueCoordinator {
   }
 
   isBusyForApp(appId: number): boolean {
-    return (
-      this.#repairRequirements.has(appId) ||
-      this.database.hasQueuedApplication(appId) ||
-      (this.#state.status !== 'idle' &&
-        'appId' in this.#state &&
-        this.#state.appId === appId &&
-        ['active', 'paused', 'resumable', 'repair-required'].includes(
-          this.#state.status,
-        ))
-    )
+    return this.#repairRequirements.has(appId) || this.hasDownloadForApp(appId)
   }
 
   runWhileAppIdle<Result>(
@@ -632,19 +624,22 @@ export class DownloadQueueCoordinator {
 
   private assertAppAvailable(appId: number, allowRepair = false): void {
     if (this.#shuttingDown) throw new Error('Application is shutting down')
-    if (this.database.hasQueuedApplication(appId))
-      throw new Error('This application is already in Downloads')
-    if (
-      this.#state.status !== 'idle' &&
-      'appId' in this.#state &&
-      this.#state.appId === appId &&
-      ['active', 'paused', 'resumable'].includes(this.#state.status)
-    )
+    if (this.hasDownloadForApp(appId))
       throw new Error('This application is already in Downloads')
     if (!allowRepair && this.#repairRequirements.has(appId))
       throw new Error(
         'Repair this application before starting another operation',
       )
+  }
+
+  private hasDownloadForApp(appId: number): boolean {
+    return (
+      this.#preparingAppId === appId ||
+      this.database.hasQueuedApplication(appId) ||
+      ('appId' in this.#state &&
+        this.#state.appId === appId &&
+        ['active', 'paused', 'resumable'].includes(this.#state.status))
+    )
   }
 
   private serializeAcceptance<T>(work: () => Promise<T>): Promise<T> {
@@ -1186,13 +1181,15 @@ export class DownloadQueueCoordinator {
           ]),
         )
         if (!item) return firstFailure
-        this.reportOperationStarted({
-          operationId: item.id,
-          appId: item.appId,
-          kind: item.kind,
-          installPath: item.installPath,
-        })
+        // Claiming removes the pending row before the operation becomes active.
+        this.#preparingAppId = item.appId
         try {
+          this.reportOperationStarted({
+            operationId: item.id,
+            appId: item.appId,
+            kind: item.kind,
+            installPath: item.installPath,
+          })
           const request = await this.requestForQueueItem(item)
           this.begin(request, true)
           return firstFailure
@@ -1223,6 +1220,8 @@ export class DownloadQueueCoordinator {
               error: serializeOperationError(operationFailure).message,
             })
           this.#lifecycleOperationId = undefined
+        } finally {
+          this.#preparingAppId = undefined
         }
       }
       return firstFailure

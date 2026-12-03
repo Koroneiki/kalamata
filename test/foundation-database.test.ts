@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   symlink,
   writeFile,
 } from 'node:fs/promises'
@@ -123,7 +124,7 @@ describe('foundation database', () => {
     )
     database = db
 
-    expect(db.getColdClientInstallations()).toEqual([])
+    expect(db.getReferencedGbeAssetIds().size).toBe(0)
     expect(db.getLibraryEntry(10)).toMatchObject({ hasInstalledDepots: true })
     expect(db.getInstalls(10)).toEqual([
       expect.objectContaining({
@@ -401,6 +402,31 @@ describe('foundation database', () => {
     await expect(db.assertInstallPathAvailable(10, alias)).resolves.toBe(
       await realpath(install),
     )
+  })
+
+  test('keeps moved install paths reserved without blocking other games', async () => {
+    const db = await openDatabase()
+    const parent = await realpath(root!)
+    const original = join(parent, 'original')
+    const fresh = join(parent, 'fresh')
+    await mkdir(original)
+    db.addLibraryEntry(10)
+    db.addLibraryEntry(11)
+    db.reserveInstallPath(10, original)
+    await rename(original, join(parent, 'moved'))
+
+    await expect(db.assertInstallPathAvailable(11, fresh, true)).resolves.toBe(
+      fresh,
+    )
+    await expect(
+      db.assertInstallPathAvailable(11, original, true),
+    ).rejects.toThrow('already used')
+    await expect(
+      db.assertInstallPathAvailable(10, original, true),
+    ).resolves.toBe(original)
+    await expect(
+      db.assertInstallPathAvailable(10, fresh, true),
+    ).rejects.toThrow('cannot change')
   })
 
   test('retains the install path until an empty reconciliation is released', async () => {
