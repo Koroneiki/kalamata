@@ -61,6 +61,7 @@ import { validatedRpcHandlers } from '../types/rpc-schemas.ts'
 import packageJson from '../../package.json' with { type: 'json' }
 import { getApplicationDiagnostics } from './diagnostics.ts'
 import { ApplicationUpdatePreparer } from './application-update.ts'
+import { setWindowsTaskbarIdentity } from './windows-taskbar.ts'
 import { setWindowsTitleBarIcon } from './windows-title-bar-icon.ts'
 
 const DEV_SERVER_URL = 'http://localhost:5173'
@@ -822,6 +823,7 @@ queue = new DownloadQueueCoordinator(
 
 let quitRequested = false
 let allowQuit = false
+let clearWindowsTaskbarIdentity: (() => void) | undefined
 let shutdownPromise: Promise<void> | undefined
 let startup = Promise.resolve()
 
@@ -896,6 +898,7 @@ Electrobun.events.on(
   'before-quit',
   (event: { response: { allow: boolean } | undefined }) => {
     if (allowQuit) {
+      clearWindowsTaskbarIdentity?.()
       event.response = { allow: true }
       return
     }
@@ -1024,8 +1027,12 @@ startup = (async () => {
 })()
 await startup
 
+const windowTitle = 'Kalamata'
+const isWindows = process.platform === 'win32'
 const mainWindow = new BrowserWindow({
-  title: 'Kalamata',
+  title: windowTitle,
+  // Let Explorer see the app identity the first time the window is shown.
+  hidden: isWindows,
   frame: {
     x: 0,
     y: 0,
@@ -1035,12 +1042,33 @@ const mainWindow = new BrowserWindow({
   url: await getMainViewUrl(channel),
   rpc,
 })
-if (process.platform === 'win32') {
+if (isWindows) {
   try {
     setWindowsTitleBarIcon(mainWindow.ptr)
   } catch (error) {
     diagnostics.error({ event: 'window.icon-failed', error: asError(error) })
   }
+  try {
+    const window = mainWindow.ptr
+    if (window) {
+      const clear = setWindowsTaskbarIdentity(window, windowTitle, channel)
+      clearWindowsTaskbarIdentity = () => {
+        clearWindowsTaskbarIdentity = undefined
+        try {
+          clear()
+        } catch (error) {
+          diagnostics.error({
+            event: 'window.taskbar-failed',
+            error: asError(error),
+          })
+        }
+      }
+      mainWindow.on('will-close', () => clearWindowsTaskbarIdentity?.())
+    }
+  } catch (error) {
+    diagnostics.error({ event: 'window.taskbar-failed', error: asError(error) })
+  }
+  mainWindow.show()
 }
 rpcReady = true
 diagnostics.info({ event: 'app.ready' })
