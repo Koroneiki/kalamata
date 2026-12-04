@@ -17,7 +17,7 @@ interface IniSection {
   start: number
   comments: string[]
   fields: IniField[]
-  commentedKeys: Set<string>
+  commentedValues: Map<string, string[]>
 }
 
 export function parseIni(contents: string) {
@@ -40,7 +40,12 @@ export function parseIni(contents: string) {
       const comment = trimmed.replace(/^[;#]+[ \t]?/u, '')
       comments.push(comment)
       const disabled = readAssignment(comment)
-      if (disabled) section.commentedKeys.add(disabled.key.toLowerCase())
+      if (disabled) {
+        const key = disabled.key.toLowerCase()
+        const values = section.commentedValues.get(key) ?? []
+        values.push(disabled.value)
+        section.commentedValues.set(key, values)
+      }
       continue
     } else {
       const field = readAssignment(text)
@@ -58,7 +63,7 @@ export function parseIni(contents: string) {
       start,
       comments: [],
       fields: [],
-      commentedKeys: new Set<string>(),
+      commentedValues: new Map<string, string[]>(),
     }
     sections.push(next)
     return next

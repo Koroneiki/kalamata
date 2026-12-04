@@ -97,7 +97,15 @@ async function getSignedInSteamStats(appId: number) {
   return fetchSignedInStatsSchema(appId, account.refreshToken, account.signal)
 }
 
+interface SteamSettingsRefresh {
+  reason: 'load' | 'update'
+  jobKey: string
+}
+
+const loadRefresh: SteamSettingsRefresh = { reason: 'load', jobKey: 'load' }
+const deferredGoldbergRefreshes = new Map<number, SteamSettingsRefresh>()
 let rpcReady = false
+let shutdownStarted = false
 const downloadHistory = new DownloadHistory(
   Utils.paths.userData,
   (entries) => {
@@ -110,7 +118,12 @@ await downloadHistory.initialize()
 const backgroundDownloads = new BackgroundDownloadCoordinator(
   Utils.paths.userData,
   (snapshot) => {
-    if (rpcReady) rpc.send.backgroundDownloadsChanged(snapshot)
+    try {
+      if (rpcReady) rpc.send.backgroundDownloadsChanged(snapshot)
+    } finally {
+      // Enqueueing can emit a newer snapshot synchronously.
+      scheduleDeferredGoldbergRefreshes()
+    }
   },
   (job) => downloadHistory.recordJob(job),
 )
@@ -216,11 +229,6 @@ const coldClient = new ColdClientService(
 )
 let queue: DownloadQueueCoordinator
 
-interface SteamSettingsRefresh {
-  reason: 'load' | 'update'
-  jobKey: string
-}
-
 function goldbergInstallPath(appId: number) {
   if (shutdownStarted) throw new Error('Application is shutting down')
   const installPath = database.getLibraryEntry(appId)?.installPath
@@ -236,11 +244,12 @@ async function getGoldbergConfiguration(appId: number) {
   // Regular editor refreshes are read-only and must not contend with jobs for the game lock.
   if (!(await hasPendingSteamSettingsPublication(root)))
     return listGoldbergIni(root)
-  return withColdClientOutput(appId, installPath, async (output) => {
-    assertGoldbergGameIdle(appId)
-    await recoverSteamSettingsPublication(output)
-    return listGoldbergIni(output)
-  })
+  return runGoldbergMaintenance(appId, () =>
+    withColdClientOutput(appId, installPath, async (output) => {
+      await recoverSteamSettingsPublication(output)
+      return listGoldbergIni(output)
+    }),
+  )
 }
 
 async function withColdClientOutput<T>(
@@ -282,6 +291,33 @@ function assertGoldbergGameIdle(appId: number) {
     throw new Error(
       'Wait for the game operation to finish before accessing configuration',
     )
+}
+
+async function runGoldbergMaintenance<T extends object>(
+  appId: number,
+  run: () => Promise<T | undefined>,
+): Promise<T> {
+  const result = await queue.runAppMaintenance(appId, run)
+  if (result === undefined) {
+    throw new Error(
+      'Wait for the game operation to finish before accessing configuration',
+    )
+  }
+  return result
+}
+
+async function runAutomaticGoldbergMaintenance<T extends object>(
+  appId: number,
+  refresh: SteamSettingsRefresh,
+  context: JobContext,
+  run: () => Promise<T | undefined>,
+) {
+  // Don't hold the background queue open while a game download is paused or queued.
+  const result = postponeGoldbergIfBusy(appId, refresh)
+    ? undefined
+    : await queue.runAppMaintenance(appId, run)
+  if (!result) context.omitCompletion()
+  return result
 }
 
 async function generateGameSteamSettings(
@@ -336,33 +372,31 @@ function enqueueSteamSettings(appId: number, refresh?: SteamSettingsRefresh) {
     kind: 'steam-settings',
     title: refresh ? 'Steam settings refresh' : 'Steam settings generation',
     appId,
-    run: async (context) => {
-      const result = await queue.runAppMaintenance(appId, () =>
-        generateGameSteamSettings(appId, context, refresh?.reason),
-      )
-      if (!result && refresh) context.omitCompletion()
-      return result
+    run: (context) => {
+      const generate = () =>
+        generateGameSteamSettings(appId, context, refresh?.reason)
+      return refresh
+        ? runAutomaticGoldbergMaintenance(appId, refresh, context, generate)
+        : runGoldbergMaintenance(appId, generate)
     },
   })
 }
 
 async function refreshColdClientCore(appId: number, gbeAssetId: number) {
   const installation = database.getColdClientInstallation(appId)
-  if (
-    !installation ||
-    gbeAssetId === installation.gbeAssetId ||
-    coldClientJobs.hasPendingForApp(appId)
-  )
+  if (!installation || gbeAssetId === installation.gbeAssetId) return
+  if (coldClientJobs.hasPendingForApp(appId)) {
+    deferGoldbergRefresh(appId, loadRefresh)
     return
-
-  await coldClientJobs.enqueue('update-core', appId, async (context) => {
-    const updated = await queue.runAppMaintenance(appId, async () => {
+  }
+  await coldClientJobs.enqueue('update-core', appId, (context) =>
+    runAutomaticGoldbergMaintenance(appId, loadRefresh, context, async () => {
       const status = await coldClient.getStatus(appId)
+      context.signal.throwIfAborted()
       if (status.status === 'configured' && status.coreUpdateAvailable)
         return coldClient.updateCore(appId)
-    })
-    if (!updated) context.omitCompletion()
-  })
+    }),
+  )
 }
 
 function gbeForGoldbergRefresh() {
@@ -380,10 +414,7 @@ function scheduleInstalledCoreUpdates() {
   }
 }
 
-function scheduleGoldbergRefresh(
-  appId: number,
-  refresh: SteamSettingsRefresh = { reason: 'load', jobKey: 'load' },
-) {
+function scheduleGoldbergRefresh(appId: number, refresh = loadRefresh) {
   const active = gbeForGoldbergRefresh()
   if (!active) return
   const entry = database.getLibraryEntry(appId)
@@ -394,6 +425,35 @@ function scheduleGoldbergRefresh(
   void refreshGameSteamSettings(appId, entry.installPath, refresh).catch(
     (error) => reportGoldbergRefreshError(appId, asError(error)),
   )
+}
+
+function deferGoldbergRefresh(appId: number, refresh: SteamSettingsRefresh) {
+  // An ordinary load check must not replace a refresh required after an update.
+  if (refresh.reason === 'update' || !deferredGoldbergRefreshes.has(appId))
+    deferredGoldbergRefreshes.set(appId, refresh)
+}
+
+function postponeGoldbergIfBusy(appId: number, refresh: SteamSettingsRefresh) {
+  if (!queue.isBusyForApp(appId)) return false
+  deferGoldbergRefresh(appId, refresh)
+  return true
+}
+
+function hasPendingGoldbergJobs(appId: number) {
+  return (
+    coldClientJobs.hasPendingForApp(appId) ||
+    backgroundDownloads.hasPendingForApp(appId, 'steam-settings')
+  )
+}
+
+function scheduleDeferredGoldbergRefreshes() {
+  if (shutdownStarted) return
+  for (const [appId, refresh] of deferredGoldbergRefreshes) {
+    // Let skipped jobs release their keys before re-enqueuing the same refresh.
+    if (queue.isBusyForApp(appId) || hasPendingGoldbergJobs(appId)) continue
+    deferredGoldbergRefreshes.delete(appId)
+    scheduleGoldbergRefresh(appId, refresh)
+  }
 }
 
 async function refreshGameSteamSettings(
@@ -588,14 +648,15 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         return getGoldbergConfiguration(appId)
       },
       saveGoldbergIni({ appId, path, revision, edits }) {
-        return withColdClientOutput(
-          appId,
-          goldbergInstallPath(appId),
-          async (root) => {
-            assertGoldbergGameIdle(appId)
-            await recoverSteamSettingsPublication(root)
-            return saveGoldbergIni(root, path, revision, edits)
-          },
+        return runGoldbergMaintenance(appId, () =>
+          withColdClientOutput(
+            appId,
+            goldbergInstallPath(appId),
+            async (root) => {
+              await recoverSteamSettingsPublication(root)
+              return saveGoldbergIni(root, path, revision, edits)
+            },
+          ),
         )
       },
       getColdClientDependencies() {
@@ -663,8 +724,7 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         if (
           (coldClientOperation.status === 'active' &&
             coldClientOperation.appId === appId) ||
-          coldClientJobs.hasPendingForApp(appId) ||
-          backgroundDownloads.hasPendingForApp(appId, 'steam-settings')
+          hasPendingGoldbergJobs(appId)
         ) {
           throw new Error(
             'Wait for the job to finish before removing this game',
@@ -734,6 +794,7 @@ queue = new DownloadQueueCoordinator(
   database,
   (snapshot) => {
     if (rpcReady) rpc.send.downloadQueueChanged(snapshot)
+    scheduleDeferredGoldbergRefreshes()
   },
   (error, context) =>
     diagnostics.error({ event: 'operation.failed', error, ...context }),
@@ -741,16 +802,15 @@ queue = new DownloadQueueCoordinator(
     if (event.event !== 'operation.failed') diagnostics.info(event)
     downloadHistory.recordOperation(event)
     if (event.event === 'operation.completed')
-      scheduleGoldbergRefresh(
+      deferGoldbergRefresh(
         event.appId,
         event.kind === 'repair'
-          ? undefined
+          ? loadRefresh
           : { reason: 'update', jobKey: event.operationId },
       )
   },
 )
 
-let shutdownStarted = false
 let quitRequested = false
 let allowQuit = false
 let shutdownPromise: Promise<void> | undefined

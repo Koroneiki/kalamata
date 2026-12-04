@@ -145,9 +145,11 @@ test('a rejected install does not create the proposed game folder', async () => 
   }
 })
 
-test('a game operation waits for its in-flight Goldberg refresh before reconciling', async () => {
+test('a game operation waits for same-game refresh and INI edits before reconciling', async () => {
   const fixture = await setup()
-  const release = deferred<void>()
+  const releaseRefresh = deferred<void>()
+  const releaseEdit = deferred<void>()
+  const editStarted = deferred<void>()
   const claimed = deferred<void>()
   let reconciled = false
   const queue = new DownloadQueueCoordinator(
@@ -165,7 +167,11 @@ test('a game operation waits for its in-flight Goldberg refresh before reconcili
       if (event.event === 'operation.started') claimed.resolve()
     },
   )
-  const maintenance = queue.runAppMaintenance(APP_ID, () => release.promise)
+  const refresh = queue.runAppMaintenance(APP_ID, () => releaseRefresh.promise)
+  const edit = queue.runAppMaintenance(APP_ID, () => {
+    editStarted.resolve()
+    return releaseEdit.promise
+  })
   try {
     const download = queue.start({
       appId: APP_ID,
@@ -174,13 +180,17 @@ test('a game operation waits for its in-flight Goldberg refresh before reconcili
     })
     await claimed.promise
     expect(reconciled).toBe(false)
-    release.resolve()
+    releaseRefresh.resolve()
+    await editStarted.promise
+    expect(reconciled).toBe(false)
+    releaseEdit.resolve()
     await download
     await waitForTerminal(queue)
     expect(queue.getOperationState().status).toBe('completed')
   } finally {
-    release.resolve()
-    await maintenance
+    releaseRefresh.resolve()
+    releaseEdit.resolve()
+    await Promise.all([refresh, edit])
     await queue.shutdown()
   }
 })

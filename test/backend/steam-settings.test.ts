@@ -467,6 +467,29 @@ test('generates published metadata and retains known DLC and inventory data on p
       await refreshSteamSettings(100, coldClient, updatedInstall, false),
     ).toBeUndefined()
 
+    // An enabled DLC that temporarily disappears from Steam must be enabled
+    // again when it returns, even if it was once disabled in the editor.
+    const withNewDlc = await appIni()
+    const withoutNewDlc = await saveGoldbergIni(
+      coldClient,
+      withNewDlc.path,
+      withNewDlc.revision,
+      [{ appId: '204', enabled: false }],
+    )
+    await saveGoldbergIni(
+      coldClient,
+      withoutNewDlc.path,
+      withoutNewDlc.revision,
+      [{ appId: '204', enabled: true }],
+    )
+    apps.set(100, { ...apps.get(100), extended: { listofdlc: '203' } })
+    await refreshSteamSettings(100, coldClient, updatedInstall, true)
+    expect(await read('configs.app.ini')).not.toMatch(/^204=/mu)
+    apps.set(100, { ...apps.get(100), extended: { listofdlc: '203,204' } })
+    await refreshSteamSettings(100, coldClient, updatedInstall, false)
+    expect(await read('configs.app.ini')).toMatch(/^204=New add-on$/mu)
+    expect(await read('configs.app.ini')).not.toMatch(/^300=/mu)
+
     catalogEmpty = true
     const emptyCatalog = await generateSteamSettings(
       400,

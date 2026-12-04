@@ -164,13 +164,9 @@ export async function buildDlcSettings(
   fetcher: Fetcher,
 ) {
   const { listedDlcAppIds, failedDlcAppIds } = dlc
-  const [active, remembered] =
-    existing && listedDlcAppIds.length
-      ? await Promise.all([
-          readSavedDlcNames(existing),
-          readDlcCatalog(existing),
-        ])
-      : [new Map<string, string>(), new Map<string, string>()]
+  const [active, remembered] = existing
+    ? await Promise.all([readSavedDlcNames(existing), readDlcCatalog(existing)])
+    : [new Map<string, string>(), new Map<string, string>()]
   // The catalog retains names for removed assignments so regeneration cannot turn them back on.
   const enabled = listedDlcAppIds.filter(
     (id) => active.has(String(id)) || !remembered.has(String(id)),
@@ -180,8 +176,14 @@ export async function buildDlcSettings(
     active,
     fetcher,
   )
+  // Active assignments are enabled even if an earlier toggle left a remembered name.
+  // Drop those names before a delisted assignment can disappear from the refreshed INI.
+  const disabled = [...remembered].filter(([id]) => !active.has(id))
   return {
     entries,
+    disabledCatalog: remembered.size
+      ? `${JSON.stringify(Object.fromEntries(disabled))}\n`
+      : undefined,
     warnings:
       failedDlcAppIds.length || namesUnavailable
         ? ['Some Steam DLC metadata was unavailable during generation.']

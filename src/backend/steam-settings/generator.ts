@@ -41,6 +41,7 @@ import {
   copyDefaultAssets,
   type SteamSettingsDefaults,
 } from './default-output.ts'
+import { dlcCatalogFile } from './dlc-ini.ts'
 import { loadInventorySettings } from './inventory-metadata.ts'
 import {
   publishSteamSettings,
@@ -223,8 +224,13 @@ async function generateStagedSettings(
   }
   files.set(iniOwnershipFile, `${JSON.stringify(Object.fromEntries(owned))}\n`)
   // Only stage refreshed catalogs; absent ones are kept during publication.
-  if (stats.json !== undefined) files.set('stats.json', stats.json)
-  if (inventory.json !== undefined) files.set('items.json', inventory.json)
+  for (const [name, content] of [
+    [dlcCatalogFile, dlcSettings.disabledCatalog],
+    ['stats.json', stats.json],
+    ['items.json', inventory.json],
+  ] as const) {
+    if (content !== undefined) files.set(name, content)
+  }
 
   await stageSettings(next, existing, {
     defaults,

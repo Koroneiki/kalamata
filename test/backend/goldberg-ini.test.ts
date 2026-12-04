@@ -6,6 +6,8 @@ import {
   listGoldbergIni,
   saveGoldbergIni,
 } from '../../src/backend/steam-settings/ini-editor.ts'
+import { parseIni } from '../../src/backend/steam-settings/ini.ts'
+import { refreshIni } from '../../src/backend/steam-settings/refresh-ini.ts'
 import { removeTemporaryDirectory } from '../helpers/filesystem.ts'
 
 test('INI edits preserve comments, formatting, and encoding, and reject stale edits', async () => {
@@ -73,4 +75,42 @@ test('DLC changes update only known assignments, including mixed additions and r
   } finally {
     await removeTemporaryDirectory(root)
   }
+})
+
+test('regeneration inserts keys into the right section when adding new sections at EOF', () => {
+  const saved = '[user::saves]\n'
+  const generated =
+    '[user::general]\naccount_name=Example\n[user::saves]\nlocal_save_path=\n'
+  const refreshed = refreshIni(generated, saved, undefined, new Map())
+  const sections = parseIni(refreshed).sections.filter(({ name }) => name)
+  expect(
+    sections.map(({ name, fields }) => [name, fields.map(({ key }) => key)]),
+  ).toEqual([
+    ['user::saves', ['local_save_path']],
+    ['user::general', ['account_name']],
+  ])
+})
+
+test('regeneration retires unchanged managed entries when the source removes their entire section', () => {
+  const saved =
+    '[app::cloud_save::win]\ndir1=Old generated path\ndir2=User override\n'
+  const previous = new Map([
+    ['app::cloud_save::win/dir1', 'Old generated path'],
+    ['app::cloud_save::win/dir2', 'Other generated path'],
+  ])
+  expect(refreshIni('', saved, previous, new Map())).toBe(
+    '[app::cloud_save::win]\ndir2=User override\n',
+  )
+})
+
+test('regeneration adds newly published paths alongside template examples, without enabling user-commented paths', () => {
+  const saved = '[app::cloud_save::win]\n#dir1=Example/path\n;dir2=User path\n'
+  const generated =
+    '[app::cloud_save::win]\n#dir1=Example/path\ndir1=First path\ndir2=Second path\n'
+  const refreshed = refreshIni(generated, saved, new Map(), new Map())
+  expect(refreshed).toContain('#dir1=Example/path\n;dir2=User path')
+  const cloud = parseIni(refreshed).sections.find(({ name }) => name)
+  expect(cloud?.fields.map(({ key, value }) => [key, value])).toEqual([
+    ['dir1', 'First path'],
+  ])
 })

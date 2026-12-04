@@ -43,42 +43,64 @@ export function refreshIni(
     name.toLowerCase(),
   )
   const refresh: IniRefresh = {
-    previous,
+    previous: current || !previous ? previous : new Map(),
     owned,
     updates: new Map(),
     insertions: new Map(),
   }
+  const appended: string[] = []
   for (const section of fresh.sections) {
-    const saved = savedSections.get(section.name.toLowerCase()) ?? []
-    const additions = refreshSection(section, saved, refresh)
-    if (current && additions.length)
-      insertSectionFields(
-        current,
-        section,
-        saved.at(-1),
-        additions.flatMap(({ comments, line }) => [
-          ...comments.map((comment) => `# ${comment}`),
-          fresh.lines[line]!.text,
-        ]),
-        refresh.insertions,
+    const name = section.name.toLowerCase()
+    const saved = savedSections.get(name) ?? []
+    savedSections.delete(name)
+    const additions = refreshSection(
+      name,
+      saved,
+      refresh,
+      section.fields,
+      section.commentedValues,
+    )
+    if (!current || !additions.length) continue
+    const fields = additions.flatMap(({ comments, line }) => [
+      ...comments.map((comment) => `# ${comment}`),
+      fresh.lines[line]!.text,
+    ])
+    const existing = saved.at(-1)
+    if (existing) insertSectionFields(existing, fields, refresh.insertions)
+    else
+      appended.push(
+        '',
+        ...section.comments.map((comment) => `# ${comment}`),
+        `[${section.name}]`,
+        ...fields,
       )
   }
-  return current ? applyIniRefresh(current, refresh) : generated
+  if (!current) return generated
+  for (const [name, saved] of savedSections)
+    refreshSection(name, saved, refresh, [])
+  // Insertions into the last saved section must precede any new section heading.
+  const end = current.lines.length
+  refresh.insertions.set(end, [
+    ...(refresh.insertions.get(end) ?? []),
+    ...appended,
+  ])
+  return applyIniRefresh(current, refresh)
 }
 
 function refreshSection(
-  section: IniSection,
+  name: string,
   saved: IniSection[],
   refresh: IniRefresh,
+  fields: IniField[],
+  examples?: IniSection['commentedValues'],
 ) {
-  const name = section.name.toLowerCase()
   const savedFields = Map.groupBy(
     saved.flatMap((candidate) => candidate.fields),
     ({ key }) => key.toLowerCase(),
   )
   const managedKey = refresh.previous && generatedKeys.get(name)
   const freshFields = new Map(
-    section.fields.map((field) => [field.key.toLowerCase(), field]),
+    fields.map((field) => [field.key.toLowerCase(), field]),
   )
   const additions: IniField[] = []
   for (const [key, fresh] of freshFields) {
@@ -96,7 +118,7 @@ function refreshSection(
         refresh.updates.set(current.line, replaceIniValue(current, fresh.value))
         refresh.owned.set(id, fresh.value)
       }
-    } else if (!saved.some((candidate) => candidate.commentedKeys.has(key))) {
+    } else if (!hasCommentedOverride(key, saved, examples)) {
       if (managedKey?.test(key)) refresh.owned.set(id, fresh.value)
       if (previousValue === undefined) additions.push(fresh)
     }
@@ -113,28 +135,27 @@ function refreshSection(
   return additions
 }
 
+function hasCommentedOverride(
+  key: string,
+  saved: IniSection[],
+  examples?: IniSection['commentedValues'],
+) {
+  // The GBE examples include commented sample paths even when no path was generated.
+  const sampleValues = examples?.get(key) ?? []
+  return saved.some(({ commentedValues }) =>
+    commentedValues.get(key)?.some((value) => !sampleValues.includes(value)),
+  )
+}
+
 function insertSectionFields(
-  current: IniDocument,
-  section: IniSection,
-  saved: IniSection | undefined,
+  saved: IniSection,
   additions: string[],
   insertions: IniRefresh['insertions'],
 ) {
-  if (saved) {
-    const last = saved.fields.at(-1)?.line
-    const at =
-      last === undefined ? saved.start + Number(Boolean(saved.name)) : last + 1
-    insertions.set(at, [...(insertions.get(at) ?? []), ...additions])
-  } else {
-    const at = current.lines.length
-    insertions.set(at, [
-      ...(insertions.get(at) ?? []),
-      '',
-      ...section.comments.map((comment) => `# ${comment}`),
-      `[${section.name}]`,
-      ...additions,
-    ])
-  }
+  const last = saved.fields.at(-1)?.line
+  const at =
+    last === undefined ? saved.start + Number(Boolean(saved.name)) : last + 1
+  insertions.set(at, [...(insertions.get(at) ?? []), ...additions])
 }
 
 function applyIniRefresh(
