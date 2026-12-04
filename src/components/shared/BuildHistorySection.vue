@@ -13,7 +13,6 @@ const props = defineProps<{
   state: ReturnType<typeof useBuildHistory>
   canUse: boolean
   canReviewCurrent: boolean
-  preparingCurrent: boolean
   acquiringBuildId: string | null
   installError: string
 }>()
@@ -27,9 +26,6 @@ const current = computed(() => props.app.currentPublicBuild)
 const historical = computed(() => history.data.value ?? [])
 const showEmpty = computed(() => !historical.value.length && !current.value)
 const historyError = computed(() => error.value || history.error.value?.message)
-const currentAction = computed(() =>
-  props.preparingCurrent ? 'Acquiring resources…' : 'Review current build',
-)
 async function openLink(url: string) {
   try {
     await openExternalUrl(url)
@@ -96,7 +92,7 @@ function openPatchNotes(buildId: string) {
         variant="outline"
         :disabled="!canReviewCurrent"
         @click="emit('useCurrent')"
-        >{{ currentAction }}</Button
+        >Review current build</Button
       >
     </div>
     <p

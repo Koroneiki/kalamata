@@ -1,25 +1,39 @@
 import type {
-  AppDepot,
+  AppDetails,
+  DepotManifestTarget,
   DownloadQueueSnapshot,
   EligibleAppDepot,
   OperationState,
   PendingDownload,
 } from '../types/rpc.ts'
 
-export function publicReviewResources(
-  depots: AppDepot[],
+export function reviewResources(
+  app: AppDetails,
   selection: readonly number[],
+  manifestTargets: readonly DepotManifestTarget[],
 ): EligibleAppDepot[] {
-  return depots.flatMap((depot): EligibleAppDepot[] => {
+  const desired = new Set(selection)
+  const installed = new Set(app.installedDepotIds)
+  const overrides = new Map(
+    manifestTargets.map(({ depotId, manifestId }) => [depotId, manifestId]),
+  )
+  const pureRemoval =
+    desired.size < installed.size && selection.every((id) => installed.has(id))
+
+  return app.depots.flatMap((depot): EligibleAppDepot[] => {
     if (!depot.eligible) return []
-    if (selection.includes(depot.depotId) && !depot.pinned) return [depot]
-    const installed = depot.installedManifestId
-    if (!installed) return []
-    // Removals and pinned depots only need the installed manifest for preview.
+    const { depotId, installedManifestId } = depot
+    // The preview compares against every installed depot, including removals.
+    const publicTarget = depot.pinned || pureRemoval ? null : depot.manifestId
+    const desiredTarget = desired.has(depotId)
+      ? (overrides.get(depotId) ?? publicTarget)
+      : null
+    const manifestId = desiredTarget ?? installedManifestId
+    if (!manifestId) return []
     return [
-      installed === depot.manifestId
+      manifestId === depot.manifestId
         ? depot
-        : { ...depot, manifestId: installed, manifestStatus: 'missing' },
+        : { ...depot, manifestId, manifestStatus: 'missing' },
     ]
   })
 }

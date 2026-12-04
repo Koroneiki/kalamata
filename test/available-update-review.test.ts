@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
-import { matchAvailableUpdateDepots } from '../src/utils/available-updates.ts'
+import {
+  matchesAvailableUpdate,
+  matchesAvailableUpdatePreview,
+} from '../src/utils/available-updates.ts'
 import type {
   AppDetails,
   AvailableUpdateCandidate,
@@ -10,10 +13,11 @@ test('accepts only the unchanged installed, eligible, unpinned public target', (
   const candidate = makeCandidate()
   const details = makeDetails()
 
-  expect(matchAvailableUpdateDepots(details, candidate)).toEqual([depot()])
+  expect(matchesAvailableUpdate(details, candidate)).toBe(true)
 
   for (const change of [
     { installedDepotIds: [] },
+    { installedDepotIds: [10, 11] },
     { depot: { pinned: true } },
     { depot: { installStatus: 'current' as const } },
     { depot: { installedManifestId: '3' } },
@@ -24,15 +28,66 @@ test('accepts only the unchanged installed, eligible, unpinned public target', (
     if (change.installedDepotIds)
       changed.installedDepotIds = change.installedDepotIds
     if (change.depot) Object.assign(changed.depots[0]!, change.depot)
-    expect(matchAvailableUpdateDepots(changed, candidate)).toBeNull()
+    expect(matchesAvailableUpdate(changed, candidate)).toBe(false)
   }
 
   const newlyOutdated = makeDetails()
-  newlyOutdated.installedDepotIds.push(11)
+  candidate.installedDepotIds.push(11)
+  newlyOutdated.installedDepotIds.unshift(11)
   newlyOutdated.depots.push(
-    depot({ depotId: 11, installedManifestId: '4', manifestId: '5' }),
+    depot({
+      depotId: 11,
+      installedManifestId: '4',
+      manifestId: '4',
+      installStatus: 'current',
+    }),
   )
-  expect(matchAvailableUpdateDepots(newlyOutdated, candidate)).toBeNull()
+  expect(matchesAvailableUpdate(newlyOutdated, candidate)).toBe(true)
+  Object.assign(newlyOutdated.depots[1]!, {
+    manifestId: '5',
+    installStatus: 'outdated',
+  })
+  expect(matchesAvailableUpdate(newlyOutdated, candidate)).toBe(false)
+})
+
+test('a later preview must still be the discovered update with no depot removals', () => {
+  const candidate = makeCandidate()
+  const change = {
+    depotId: 10,
+    action: 'update' as const,
+    currentManifestId: '1',
+    targetManifestId: '2',
+    currentSizeBytes: '8',
+    targetSizeBytes: '10',
+    targetDownloadBytes: '5',
+  }
+  const preview = {
+    depots: [change],
+    counts: { install: 0, update: 1, remove: 0 },
+    fileCounts: { added: 0, removed: 0, changed: 1 },
+    overlaps: [],
+    logicalSizeDeltaBytes: '2',
+    networkPayloadUpperBoundBytes: '5',
+    estimatedDownloadBytes: '5',
+    estimatedStagingBytes: '10',
+    stagingLogicalUpperBoundBytes: '10',
+  }
+  expect(matchesAvailableUpdatePreview(preview, candidate)).toBe(true)
+  expect(
+    matchesAvailableUpdatePreview(
+      { ...preview, depots: [{ ...change, targetManifestId: '3' }] },
+      candidate,
+    ),
+  ).toBe(false)
+  expect(
+    matchesAvailableUpdatePreview(
+      {
+        ...preview,
+        depots: [change, { ...change, depotId: 11, action: 'remove' }],
+      },
+      candidate,
+    ),
+  ).toBe(false)
 })
 
 function makeCandidate(): AvailableUpdateCandidate {

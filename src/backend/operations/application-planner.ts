@@ -381,12 +381,14 @@ function resolveManifestId(
 ): string | null | undefined {
   const selectedManifestId = fixed?.manifestId ?? customManifestId
   if (selectedManifestId != null) return selectedManifestId
+  const installedManifestId = installed?.installedManifestId
   if (
     installed?.pinned ||
     shouldUseInstalledManifest(depotId, installed, context)
   )
-    return installed?.installedManifestId
-  return context.metadata.get(depotId)?.manifestId
+    return installedManifestId
+  // A retired depot can still be part of the installed projection.
+  return context.metadata.get(depotId)?.manifestId ?? installedManifestId
 }
 
 function resolveOwnerAppId(

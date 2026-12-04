@@ -1,37 +1,40 @@
 import type {
   AppDetails,
+  ApplicationOperationPreview,
   AvailableUpdateCandidate,
-  EligibleAppDepot,
 } from '../types/rpc.ts'
 
-export function matchAvailableUpdateDepots(
+export function matchesAvailableUpdate(
   details: AppDetails,
   candidate: AvailableUpdateCandidate,
-): EligibleAppDepot[] | null {
+): boolean {
   const installed = new Set(details.installedDepotIds)
+  if (
+    !details.inLibrary ||
+    installed.size !== candidate.installedDepotIds.length ||
+    !candidate.installedDepotIds.every((id) => installed.has(id))
+  )
+    return false
+
   const expectedDepotIds = new Set(
     candidate.outdatedDepots.map(({ depotId }) => depotId),
   )
-  const result: EligibleAppDepot[] = []
   for (const expected of candidate.outdatedDepots) {
     const depot = details.depots.find(
-      (item): item is EligibleAppDepot =>
-        item.eligible && item.depotId === expected.depotId,
+      (item) => item.depotId === expected.depotId,
     )
     if (
-      !depot ||
+      !depot?.eligible ||
       !installed.has(depot.depotId) ||
       depot.pinned ||
       depot.installStatus !== 'outdated' ||
       depot.installedManifestId !== expected.installedManifestId ||
       depot.ownerAppId !== expected.ownerAppId ||
       depot.manifestId !== expected.targetManifestId
-    ) {
-      return null
-    }
-    result.push(depot)
+    )
+      return false
   }
-  const hasNewOutdatedDepot = details.depots.some(
+  return !details.depots.some(
     (depot) =>
       depot.eligible &&
       installed.has(depot.depotId) &&
@@ -40,6 +43,24 @@ export function matchAvailableUpdateDepots(
       depot.manifestId !== null &&
       !expectedDepotIds.has(depot.depotId),
   )
-  if (hasNewOutdatedDepot) return null
-  return result
+}
+
+export function matchesAvailableUpdatePreview(
+  preview: ApplicationOperationPreview,
+  candidate: AvailableUpdateCandidate,
+): boolean {
+  // The planner reads Steam metadata again. Reject a newer target and any
+  // add/remove caused by the installation changing during preparation.
+  return (
+    preview.depots.length === candidate.outdatedDepots.length &&
+    candidate.outdatedDepots.every((expected) =>
+      preview.depots.some(
+        (depot) =>
+          depot.depotId === expected.depotId &&
+          depot.action === 'update' &&
+          depot.currentManifestId === expected.installedManifestId &&
+          depot.targetManifestId === expected.targetManifestId,
+      ),
+    )
+  )
 }

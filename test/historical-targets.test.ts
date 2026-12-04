@@ -160,6 +160,35 @@ test('depots added after a build are excluded from acquisition and the complete 
   ])
 })
 
+test('a historical rollback prepares the installed manifest for a removed base depot', async () => {
+  const current = app()
+  const removed = current.depots[1]!
+  Object.assign(removed, {
+    ownerAppId: APP_ID,
+    group: 'Base Game',
+    installedManifestId: '30',
+    manifestId: '42',
+    installStatus: 'outdated',
+  })
+  current.installedDepotIds = [removed.depotId]
+  const older = build()
+  older.configuration!.depots = older.configuration!.depots.slice(0, 1)
+
+  await prepareHistoricalTargets(
+    current,
+    selected,
+    older,
+    async (_id, depots) => {
+      expect(
+        depots.map(({ depotId, manifestId }) => ({ depotId, manifestId })),
+      ).toEqual([
+        { depotId: selected[0]!, manifestId: DEPOTS[0].manifestId },
+        { depotId: removed.depotId, manifestId: '30' },
+      ])
+    },
+  )
+})
+
 test('equivalent platform and language lists do not reject historical targets', () => {
   const current = app()
   current.depots[0]!.platform = 'windows, linux'

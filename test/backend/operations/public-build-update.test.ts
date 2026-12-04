@@ -135,3 +135,50 @@ test('the live snapshot and update preview follow manifests even when the build 
   await waitForTerminal(queue)
   expect(database.getInstalls(APP_ID)[0]?.buildId).toBeUndefined()
 })
+
+test('a public update retains an installed depot that disappeared from Steam metadata', async () => {
+  fixture = await setupDownloadQueue()
+  const [base, retired] = DEPOTS
+  await install(fixture, base)
+  await install(fixture, retired)
+  const targetManifestId = '456'
+  await addQueueManifest(fixture.database, base.depotId, targetManifestId)
+  const feed = products(undefined, 'windows', {
+    buildId: '123',
+    manifestId: targetManifestId,
+    changeId: 2,
+  })
+  feed.dlcProducts = []
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => feed,
+      reconcileApplication: successfulReconciliation,
+      previewApplicationOperation,
+    },
+    fixture.database,
+  )
+  const request = {
+    appId: APP_ID,
+    desiredDepotIds: [base.depotId, retired.depotId],
+  }
+  expect(
+    (await queue.previewApplicationOperation(request)).depots,
+  ).toMatchObject([
+    { depotId: base.depotId, action: 'update', targetManifestId },
+  ])
+  await queue.queueDepotUpdate(request)
+  await waitForTerminal(queue)
+  expect(queue.getOperationState().status).toBe('completed')
+  expect(fixture.database.getInstalls(APP_ID)).toMatchObject([
+    {
+      depotId: base.depotId,
+      installedManifestId: targetManifestId,
+      pinned: false,
+    },
+    {
+      depotId: retired.depotId,
+      installedManifestId: retired.manifestId,
+      pinned: false,
+    },
+  ])
+})

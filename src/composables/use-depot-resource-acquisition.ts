@@ -167,32 +167,34 @@ export function useDepotResourceAcquisition() {
     appId: number,
     depots: EligibleAppDepot[],
   ) {
-    await Promise.all(
-      depots.flatMap((depot) => {
-        const manifestIds = [
-          ...(depot.manifestId && depot.manifestStatus !== 'ready'
-            ? [depot.manifestId]
-            : []),
-          // The preview also loads the installed version, which may no longer
-          // be cached locally even if the new manifest is ready.
-          ...(depot.installedManifestId &&
-          depot.installedManifestId !== depot.manifestId
-            ? [depot.installedManifestId]
-            : []),
-        ]
-        return manifestIds.map((manifestId) =>
-          acquireManifestResource(
-            depot.ownerAppId,
-            depot.depotId,
-            manifestId,
-            appId,
-          ),
-        )
-      }),
-    )
-
+    const manifests = depots.flatMap((depot) => {
+      const manifestIds = [
+        ...(depot.manifestId && depot.manifestStatus !== 'ready'
+          ? [depot.manifestId]
+          : []),
+        // The preview also loads the installed version, which may no longer
+        // be cached locally even if the new manifest is ready.
+        ...(depot.installedManifestId &&
+        depot.installedManifestId !== depot.manifestId
+          ? [depot.installedManifestId]
+          : []),
+      ]
+      return manifestIds.map((manifestId) => ({ depot, manifestId }))
+    })
     const missingKeyIds = depots.flatMap(({ depotId, keyStatus }) =>
       keyStatus === 'present' ? [] : [depotId],
+    )
+    if (!manifests.length && !missingKeyIds.length) return
+
+    await Promise.all(
+      manifests.map(({ depot, manifestId }) =>
+        acquireManifestResource(
+          depot.ownerAppId,
+          depot.depotId,
+          manifestId,
+          appId,
+        ),
+      ),
     )
     if (missingKeyIds.length) {
       const result = await acquireKeys(appId, missingKeyIds)
@@ -203,7 +205,7 @@ export function useDepotResourceAcquisition() {
       }
     }
 
-    await queryCache.invalidateQueries({
+    void queryCache.invalidateQueries({
       key: appQueryKeys.details(appId),
       exact: true,
     })

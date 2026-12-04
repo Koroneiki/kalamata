@@ -60,9 +60,8 @@ import {
 import { useOperationStore } from '@/stores/operation'
 import { useColdClientOperationStore } from '@/stores/cold-client-operation'
 import { useBackgroundDownloadsStore } from '@/stores/background-downloads'
-import type { AppDepot, AppDetails } from '@/types/rpc'
+import type { AppDepot } from '@/types/rpc'
 import { filterDepots } from '@/utils/depots'
-import { publicReviewResources } from '@/utils/depot-operation'
 
 import { steamIdStringSchema } from '@/types/schemas'
 
@@ -108,7 +107,6 @@ const selectedPath = ref('')
 const artworkFailed = ref(false)
 const dialogOpen = ref(false)
 const reviewingCurrentBuild = ref(false)
-const currentBuildError = ref('')
 const emptyManifestTargets = new Map<number, string>()
 const gameSettingsOpen = ref(false)
 const activeTab = ref<string | number>('depots')
@@ -249,7 +247,7 @@ watch(
       const appChanged = loadedAppId.value !== app.appId
       loadedAppId.value = app.appId
       if (appChanged) {
-        currentBuildError.value = ''
+        dialogOpen.value = false
         reviewingCurrentBuild.value = false
         gameSettingsOpen.value = false
         activeTab.value = 'depots'
@@ -384,49 +382,16 @@ const primaryActionLabel = computed(() => {
     : 'Installed'
 })
 const operationBusy = computed(() => operation.isAppInDownloads(appId.value))
-const prepareCurrentBuild = useMutation({
-  mutation: async ({
-    app,
-    selection,
-  }: {
-    app: AppDetails
-    selection: number[]
-  }) => {
-    await resourceAcquisition.acquireRequiredResources(
-      app.appId,
-      publicReviewResources(app.depots, selection),
-    )
-    if (appId.value !== app.appId) return
-    if (
-      operationBusy.value ||
-      JSON.stringify(selection) !== JSON.stringify(selectedDepotIds.value)
-    )
-      throw new Error(
-        'Depot selection changed. Review the current build again.',
-      )
-    reviewingCurrentBuild.value = true
-    dialogOpen.value = true
-  },
-  onError: (error, { app }) => {
-    if (appId.value === app.appId)
-      currentBuildError.value =
-        error instanceof Error ? error.message : String(error)
-  },
-})
-const preparingCurrentBuild = prepareCurrentBuild.isLoading
 const historicalBuild = useHistoricalBuild({
-  app: () => data.value,
+  app: () => (data.value?.appId === appId.value ? data.value : undefined),
   selectedDepotIds: () => selectedDepotIds.value,
-  busy: () => operationBusy.value || preparingCurrentBuild.value,
+  busy: () => operationBusy.value,
   confirm: () => {
     dialogOpen.value = true
   },
 })
 const depotActionBusy = computed(
-  () =>
-    operationBusy.value ||
-    historicalBuild.acquiring.value ||
-    preparingCurrentBuild.value,
+  () => operationBusy.value || historicalBuild.acquiringBuildId.value !== null,
 )
 const canUseBuilds = computed(
   () =>
@@ -446,9 +411,6 @@ const dialogHistoricalBuild = computed(() =>
   reviewingCurrentBuild.value
     ? undefined
     : depotDrafts.get(appId.value)?.historicalBuild,
-)
-const buildActionError = computed(
-  () => currentBuildError.value || historicalBuild.error.value,
 )
 const repairRequiredForApp = computed(() =>
   operation.isRepairRequired(appId.value),
@@ -516,10 +478,9 @@ async function selectTab(tab: string | number) {
 }
 
 function reviewCurrentBuild() {
-  const app = data.value
-  if (!app || !canReviewCurrentBuild.value) return
-  currentBuildError.value = ''
-  prepareCurrentBuild.mutate({ app, selection: [...selectedDepotIds.value] })
+  if (!canReviewCurrentBuild.value) return
+  reviewingCurrentBuild.value = true
+  dialogOpen.value = true
 }
 
 function setDownloadDialogOpen(open: boolean) {
@@ -850,9 +811,8 @@ async function browseLocalFiles() {
                 :state="buildHistory"
                 :can-use="canUseBuilds"
                 :can-review-current="canReviewCurrentBuild"
-                :preparing-current="preparingCurrentBuild"
                 :acquiring-build-id="historicalBuild.acquiringBuildId.value"
-                :install-error="buildActionError"
+                :install-error="historicalBuild.error.value"
                 @use-build="historicalBuild.useBuild"
                 @use-current="reviewCurrentBuild"
               />
@@ -885,8 +845,9 @@ async function browseLocalFiles() {
 
         <template v-if="data.inLibrary">
           <DownloadDepotsDialog
+            :key="data.appId"
             :open="dialogOpen"
-            :app="{ ...data, depots: visibleDepots }"
+            :app="data"
             :selected-depot-ids="selectedDepotIds"
             :custom-manifest-targets="dialogManifestTargets"
             :historical-build="dialogHistoricalBuild"

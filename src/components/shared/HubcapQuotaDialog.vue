@@ -15,7 +15,8 @@ const { current, decide } = useHubcapApproval()
 
 <template>
   <Dialog :open="Boolean(current)" @update:open="!$event && decide(false)">
-    <DialogContent class="sm:max-w-md">
+    <!-- The quota prompt can open over an already mounted download review. -->
+    <DialogContent class="z-60 sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Use a Hubcap request?</DialogTitle>
         <DialogDescription>

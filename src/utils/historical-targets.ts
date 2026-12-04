@@ -9,6 +9,7 @@ import {
   canRemoveDuringHistoricalInstall,
   matchesHistoricalDepot,
 } from './historical-depots.ts'
+import { reviewResources } from './depot-operation.ts'
 
 export function historicalTargets(
   app: AppDetails,
@@ -113,14 +114,13 @@ export async function prepareHistoricalTargets(
   acquire: (appId: number, depots: EligibleAppDepot[]) => Promise<void>,
 ) {
   const targets = historicalTargets(app, selectedDepotIds, build)
-  // Reuse the approval policy, but never request a current manifest as a fallback.
-  const depots = targets.map(({ depotId, manifestId }) => {
-    const depot = app.depots.find(
-      (depot): depot is EligibleAppDepot =>
-        depot.depotId === depotId && depot.eligible,
-    )!
-    return { ...depot, manifestId, manifestStatus: 'missing' as const }
-  })
-  await acquire(app.appId, depots)
+  await acquire(
+    app.appId,
+    reviewResources(
+      app,
+      targets.map(({ depotId }) => depotId),
+      targets,
+    ),
+  )
   return targets
 }

@@ -1,11 +1,11 @@
-import { ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useDepotResourceAcquisition } from './use-depot-resource-acquisition'
 import { useDepotOperationDraftStore } from '@/stores/depot-operation-drafts'
 import {
-  historicalTargets,
   prepareHistoricalTargets,
+  validateHistoricalDraft,
 } from '@/utils/historical-targets'
-import type { AppDetails } from '@/types/rpc'
+import type { AppDetails, DepotManifestTarget } from '@/types/rpc'
 import type { GameBuild } from '@/types/build-history'
 
 export function useHistoricalBuild(options: {
@@ -14,24 +14,29 @@ export function useHistoricalBuild(options: {
   busy: () => boolean
   confirm: () => void
 }) {
-  const acquiring = ref(false)
-  const acquiringBuildId = ref<string | null>(null)
+  const pending = shallowRef<{ buildId: string }>()
+  const acquiringBuildId = computed(() => pending.value?.buildId ?? null)
   const error = ref('')
   const resources = useDepotResourceAcquisition()
   const drafts = useDepotOperationDraftStore()
+  onScopeDispose(() => {
+    pending.value = undefined
+  })
   watch(
     () => options.app()?.appId,
     () => {
+      pending.value = undefined
       error.value = ''
     },
+    { flush: 'sync' },
   )
 
   async function useBuild(build: GameBuild) {
     const app = options.app()
-    if (!app?.inLibrary || options.busy() || acquiring.value) return
+    if (!app?.inLibrary || options.busy() || pending.value) return
+    const request = { buildId: build.buildId }
     const ids = [...options.selectedDepotIds()]
-    acquiring.value = true
-    acquiringBuildId.value = build.buildId
+    pending.value = request
     error.value = ''
     try {
       const targets = await prepareHistoricalTargets(
@@ -40,29 +45,34 @@ export function useHistoricalBuild(options: {
         build,
         resources.acquireRequiredResources,
       )
-      if (options.app()?.appId !== app.appId) return
-      if (
-        options.busy() ||
-        JSON.stringify(ids) !== JSON.stringify(options.selectedDepotIds())
-      )
-        throw new Error(
-          'Selection changed while acquiring resources. Choose the build again.',
-        )
-      historicalTargets(options.app()!, ids, build)
-      drafts.setHistoricalTargets(
-        app.appId,
-        targets.map(({ depotId }) => depotId),
-        targets,
-        build,
-      )
-      options.confirm()
+      if (pending.value === request) reviewPreparedBuild(ids, targets, build)
     } catch (cause) {
-      if (options.app()?.appId === app.appId)
+      if (pending.value === request)
         error.value = cause instanceof Error ? cause.message : String(cause)
     } finally {
-      acquiring.value = false
-      acquiringBuildId.value = null
+      if (pending.value === request) pending.value = undefined
     }
   }
-  return { acquiring, acquiringBuildId, error, useBuild }
+
+  function reviewPreparedBuild(
+    selection: number[],
+    targets: DepotManifestTarget[],
+    build: GameBuild,
+  ) {
+    const app = options.app()
+    if (!app?.inLibrary || app.installPathMissing) return
+    if (
+      options.busy() ||
+      JSON.stringify(selection) !== JSON.stringify(options.selectedDepotIds())
+    )
+      throw new Error(
+        'Selection changed while acquiring resources. Choose the build again.',
+      )
+    const depotIds = targets.map(({ depotId }) => depotId)
+    validateHistoricalDraft(app, depotIds, targets, build)
+    drafts.setHistoricalTargets(app.appId, depotIds, targets, build)
+    options.confirm()
+  }
+
+  return { acquiringBuildId, error, useBuild }
 }
