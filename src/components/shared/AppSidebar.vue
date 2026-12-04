@@ -8,12 +8,17 @@ import {
   Settings,
 } from '@lucide/vue'
 import { useMediaQuery } from '@vueuse/core'
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
 import appIcon from '../../../assets/icon.svg'
 import AddGameDialog from '@/components/forms/AddGameDialog.vue'
-import { useLibraryQuery } from '@/composables/queries'
+import {
+  useApplicationUpdateQuery,
+  useLibraryQuery,
+} from '@/composables/queries'
+import { useAvailableUpdates } from '@/composables/use-available-updates'
+import { useOperationStore } from '@/stores/operation'
 
 import {
   Sidebar,
@@ -32,6 +37,7 @@ import {
 } from '@/components/ui/sidebar'
 import LibrarySidebarItem from './LibrarySidebarItem.vue'
 import AppSidebarRail from './AppSidebarRail.vue'
+import SidebarUpdateDot from './SidebarUpdateDot.vue'
 
 const route = useRoute()
 const { open, setOpenMobile } = useSidebar()
@@ -44,6 +50,23 @@ const {
   isPending,
   refetch,
 } = useLibraryQuery()
+const { data: applicationUpdate } = useApplicationUpdateQuery()
+const settingsLabel = computed(() =>
+  applicationUpdate.value?.availableVersion
+    ? 'Settings — Kalamata update available'
+    : 'Settings',
+)
+const { candidates } = useAvailableUpdates()
+const operation = useOperationStore()
+// Match the Available Updates list, which hides games already in Downloads.
+const gameUpdateIds = computed(
+  () =>
+    new Set(
+      candidates.value
+        .filter(({ app }) => !operation.isAppInDownloads(app.appId))
+        .map(({ app }) => app.appId),
+    ),
+)
 
 watch(
   () => route.fullPath,
@@ -127,15 +150,18 @@ watch(
           <SidebarMenuButton
             as-child
             :is-active="route.name === 'settings'"
-            tooltip="Settings"
+            :tooltip="settingsLabel"
           >
             <RouterLink
+              class="relative"
               :to="{ name: 'settings' }"
               :aria-current="route.name === 'settings' ? 'page' : undefined"
+              :aria-label="settingsLabel"
               @click="setOpenMobile(false)"
             >
               <Settings aria-hidden="true" />
-              <span>Settings</span>
+              <span class="truncate">Settings</span>
+              <SidebarUpdateDot v-if="applicationUpdate?.availableVersion" />
             </RouterLink>
           </SidebarMenuButton>
         </SidebarMenuItem>
@@ -169,6 +195,7 @@ watch(
                 v-for="entry in library"
                 :key="entry.appId"
                 :entry="entry"
+                :update-available="gameUpdateIds.has(entry.appId)"
               />
             </template>
 

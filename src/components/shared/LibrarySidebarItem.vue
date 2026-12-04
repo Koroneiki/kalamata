@@ -13,8 +13,12 @@ import {
   SidebarMenuSkeleton,
   useSidebar,
 } from '@/components/ui/sidebar'
+import SidebarUpdateDot from './SidebarUpdateDot.vue'
 
-const props = defineProps<{ entry: LibraryEntry }>()
+const props = defineProps<{
+  entry: LibraryEntry
+  updateAvailable: boolean
+}>()
 
 const route = useRoute()
 const { setOpenMobile } = useSidebar()
@@ -24,6 +28,14 @@ const { data, error, isPending } = useAppSummaryQuery(
 const { imageUrl: iconUrl, handleImageError: handleIconError } =
   useFallbackImage(() => data.value?.iconUrls)
 const name = computed(() => data.value?.name ?? `App ${props.entry.appId}`)
+const tooltip = computed(() =>
+  props.updateAvailable ? `${name.value} — update available` : name.value,
+)
+const accessibleLabel = computed(() => {
+  if (!error.value) return tooltip.value
+  const label = `Open app ${props.entry.appId}; Steam metadata unavailable`
+  return props.updateAvailable ? `${label}; update available` : label
+})
 const isActive = computed(
   () =>
     route.name === 'app-details' &&
@@ -34,15 +46,12 @@ const isActive = computed(
 <template>
   <SidebarMenuItem>
     <SidebarMenuSkeleton v-if="isPending" show-icon />
-    <SidebarMenuButton v-else as-child :is-active="isActive" :tooltip="name">
+    <SidebarMenuButton v-else as-child :is-active="isActive" :tooltip="tooltip">
       <RouterLink
+        class="relative"
         :to="{ name: 'app-details', params: { appId: entry.appId } }"
         :aria-current="isActive ? 'page' : undefined"
-        :aria-label="
-          error
-            ? `Open app ${entry.appId}; Steam metadata unavailable`
-            : undefined
-        "
+        :aria-label="accessibleLabel"
         @click="setOpenMobile(false)"
       >
         <span
@@ -57,7 +66,8 @@ const isActive = computed(
           />
           <ImageOff v-else class="size-3" aria-hidden="true" />
         </span>
-        <span>{{ name }}</span>
+        <span class="truncate">{{ name }}</span>
+        <SidebarUpdateDot v-if="updateAvailable" />
       </RouterLink>
     </SidebarMenuButton>
   </SidebarMenuItem>
