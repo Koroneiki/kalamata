@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { useMutation, useQuery, useQueryCache } from '@pinia/colada'
-import { useEventListener } from '@vueuse/core'
+import {
+  useDocumentVisibility,
+  useEventListener,
+  useIntervalFn,
+} from '@vueuse/core'
 import {
   computed,
   onBeforeUnmount,
@@ -12,6 +16,7 @@ import {
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 
 import { getGoldbergIni, saveGoldbergIni } from '@/api/steam-settings'
+import GoldbergDlcList from '@/components/forms/GoldbergDlcList.vue'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -41,6 +46,7 @@ const props = defineProps<{
 const blocked = defineModel<boolean>('blocked', { required: true })
 const cache = useQueryCache()
 const queryKey = goldbergIniQueryKey(props.appId)
+const queryFilter = { key: queryKey, exact: true }
 const {
   data: files,
   error,
@@ -54,13 +60,21 @@ const {
 const selectedPath = ref('')
 const draftFile = shallowRef<GoldbergIniFile>()
 const changes = reactive(new Map<number, string>())
+const dlcChanges = reactive(new Map<string, boolean>())
 const file = computed(
   () =>
     draftFile.value ??
     files.value?.find(({ path }) => path === selectedPath.value) ??
     files.value?.[0],
 )
-const dirty = computed(() => changes.size > 0)
+watch(
+  file,
+  (current) => {
+    if (current && !selectedPath.value) selectedPath.value = current.path
+  },
+  { immediate: true },
+)
+const dirty = computed(() => changes.size + dlcChanges.size > 0)
 const discardOpen = ref(false)
 let resolveDiscard: ((discard: boolean) => void) | undefined
 
@@ -81,8 +95,9 @@ const {
     clearDraft()
   },
 })
+const inputsDisabled = computed(() => props.disabled || saving.value)
 const canSave = computed(
-  () => dirty.value && !props.disabled && !isLoading.value && !saving.value,
+  () => dirty.value && !isLoading.value && !inputsDisabled.value,
 )
 watch(
   () => dirty.value || saving.value,
@@ -91,11 +106,25 @@ watch(
   },
   { immediate: true, flush: 'sync' },
 )
+const visibility = useDocumentVisibility()
+const canRefresh = computed(
+  () => !inputsDisabled.value && visibility.value === 'visible',
+)
+const refreshTimer = useIntervalFn(() => void refetch(), 3000, {
+  immediate: false,
+})
 watch(
-  () => props.disabled,
-  (disabled) => {
-    if (!disabled) void refetch()
+  canRefresh,
+  (enabled) => {
+    if (enabled) {
+      void refetch()
+      refreshTimer.resume()
+    } else {
+      cache.cancelQueries(queryFilter)
+      refreshTimer.pause()
+    }
   },
+  { immediate: true },
 )
 
 function confirmLeave() {
@@ -130,6 +159,7 @@ defineExpose({ confirmLeave })
 
 function clearDraft() {
   changes.clear()
+  dlcChanges.clear()
   draftFile.value = undefined
 }
 
@@ -138,6 +168,15 @@ function edit(line: number, original: string, value: string) {
   if (value === original) changes.delete(line)
   else changes.set(line, value)
   // Keep the revision and line numbers the user edited, even if a refetch completes.
+  draftFile.value = dirty.value ? file.value : undefined
+}
+
+function toggleDlcs(dlcs: GoldbergIniFile['dlcs'], enabled: boolean) {
+  resetSave()
+  for (const dlc of dlcs) {
+    if (dlc.enabled === enabled) dlcChanges.delete(dlc.appId)
+    else dlcChanges.set(dlc.appId, enabled)
+  }
   draftFile.value = dirty.value ? file.value : undefined
 }
 
@@ -163,7 +202,10 @@ function submit() {
     appId: props.appId,
     path: current.path,
     revision: current.revision,
-    edits: Array.from(changes, ([line, value]) => ({ line, value })),
+    edits: [
+      ...Array.from(changes, ([line, value]) => ({ line, value })),
+      ...Array.from(dlcChanges, ([appId, enabled]) => ({ appId, enabled })),
+    ],
   })
 }
 </script>
@@ -258,12 +300,19 @@ function submit() {
             type="button"
             size="sm"
             variant="link"
-            :disabled="disabled || saving"
+            :disabled="inputsDisabled"
             @click="reload"
           >
             Reload file
           </Button>
         </p>
+        <GoldbergDlcList
+          v-if="file.dlcs.length"
+          :dlcs="file.dlcs"
+          :changes="dlcChanges"
+          :disabled="inputsDisabled"
+          @toggle="toggleDlcs"
+        />
         <fieldset
           v-for="(section, index) in file.sections"
           :key="index"
@@ -307,7 +356,7 @@ function submit() {
                     : undefined
                 "
                 :model-value="changes.get(field.line) ?? field.value"
-                :disabled="disabled || saving"
+                :disabled="inputsDisabled"
                 autocomplete="off"
                 spellcheck="false"
                 class="font-mono"

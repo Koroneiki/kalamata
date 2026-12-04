@@ -25,6 +25,14 @@ function publicationPaths(parent: string) {
   }
 }
 
+export async function hasPendingSteamSettingsPublication(parent: string) {
+  const { stage, owner } = publicationPaths(parent)
+  return Boolean(
+    (await lstat(owner, { throwIfNoEntry: false })) ??
+    (await lstat(stage, { throwIfNoEntry: false })),
+  )
+}
+
 // Hold the game install-path lock when recovering before a ColdClient change.
 export async function recoverSteamSettingsPublication(parent: string) {
   const { stage, owner, destination, next, previous } = publicationPaths(parent)

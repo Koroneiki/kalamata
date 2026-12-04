@@ -390,6 +390,40 @@ test('generates published metadata and retains known DLC and inventory data on p
       '[custom]\n; Keep this comment\ncustom_key=custom=value\n',
     )
 
+    const appIni = async () =>
+      (await listGoldbergIni(coldClient)).find(({ path }) =>
+        path.endsWith('configs.app.ini'),
+      )!
+    const beforeToggle = await appIni()
+    expect(beforeToggle.dlcs).toEqual([
+      { appId: '203', name: 'My DLC label', enabled: true },
+      { appId: '300', name: 'Updated add-on', enabled: true },
+    ])
+    await saveGoldbergIni(
+      coldClient,
+      beforeToggle.path,
+      beforeToggle.revision,
+      beforeToggle.dlcs.map(({ appId }) => ({ appId, enabled: false })),
+    )
+    await generateSteamSettings(100, coldClient, options)
+    const disabled = await appIni()
+    expect(disabled.dlcs).toEqual(
+      beforeToggle.dlcs.map((dlc) => ({ ...dlc, enabled: false })),
+    )
+    expect(await read('configs.app.ini')).not.toMatch(/^(?:203|300)=/mu)
+    const afterToggle = await saveGoldbergIni(
+      coldClient,
+      disabled.path,
+      disabled.revision,
+      [{ appId: '203', enabled: true }],
+    )
+    expect(afterToggle.dlcs).toEqual([
+      { appId: '203', name: 'My DLC label', enabled: true },
+      { appId: '300', name: 'Updated add-on', enabled: false },
+    ])
+    expect(await read('configs.app.ini')).toMatch(/^203=My DLC label$/mu)
+    expect(await read('configs.app.ini')).not.toMatch(/^300=/mu)
+
     catalogEmpty = true
     const emptyCatalog = await generateSteamSettings(
       400,

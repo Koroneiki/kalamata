@@ -36,7 +36,10 @@ const {
 } = useMutation({
   mutation: generateSteamSettings,
   onSuccess: (_, appId) =>
-    cache.invalidateQueries({ key: goldbergIniQueryKey(appId), exact: true }),
+    cache.invalidateQueries(
+      { key: goldbergIniQueryKey(appId), exact: true },
+      false,
+    ),
 })
 const operationsBusy = computed(
   () => props.coldClientDisabled || generating.value,

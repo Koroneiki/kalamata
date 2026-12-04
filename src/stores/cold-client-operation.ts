@@ -8,7 +8,7 @@ import {
   subscribeToColdClientOperation,
 } from '@/api/transport'
 import type { ColdClientOperationSnapshot } from '@/types/cold-client'
-import { coldClientQueryKeys } from '@/composables/queries'
+import { coldClientQueryKeys, goldbergIniQueryKey } from '@/composables/queries'
 
 export const useColdClientOperationStore = defineStore(
   'cold-client-operation',
@@ -24,6 +24,10 @@ export const useColdClientOperationStore = defineStore(
       if (previous.status === 'active' && snapshot.status === 'idle') {
         void queryCache.invalidateQueries({
           key: coldClientQueryKeys.status(previous.appId),
+          exact: true,
+        })
+        void queryCache.invalidateQueries({
+          key: goldbergIniQueryKey(previous.appId),
           exact: true,
         })
       }

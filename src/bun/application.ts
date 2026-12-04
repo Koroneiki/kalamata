@@ -28,7 +28,10 @@ import {
   listGoldbergIni,
   saveGoldbergIni,
 } from '../backend/steam-settings/ini-editor.ts'
-import { recoverSteamSettingsPublication } from '../backend/steam-settings/publication.ts'
+import {
+  hasPendingSteamSettingsPublication,
+  recoverSteamSettingsPublication,
+} from '../backend/steam-settings/publication.ts'
 import { ColdClientMutationMutex } from '../backend/cold-client/mutation-mutex.ts'
 import { ColdClientOperationCoordinator } from '../backend/cold-client/operation-coordinator.ts'
 import { ColdClientJobQueue } from '../backend/cold-client/job-queue.ts'
@@ -215,16 +218,23 @@ const steamSettingsGenerations = new Map<
   ReturnType<typeof steam.generateSettings>
 >()
 
-async function withGoldbergIni<T>(
-  appId: number,
-  run: (root: string) => Promise<T>,
-) {
+function goldbergInstallPath(appId: number) {
   if (shutdownStarted) throw new Error('Application is shutting down')
   const installPath = database.getLibraryEntry(appId)?.installPath
   if (!installPath) throw new Error('This game has no install directory')
-  return withColdClientOutput(appId, installPath, async (root) => {
-    await recoverSteamSettingsPublication(root)
-    return run(root)
+  return installPath
+}
+
+async function getGoldbergConfiguration(appId: number) {
+  const installPath = goldbergInstallPath(appId)
+  const installRoot = await realpath(installPath)
+  const root = await inspectColdClientOutput(appId, installPath, installRoot)
+  // Regular editor refreshes are read-only and must not contend with jobs for the game lock.
+  if (!(await hasPendingSteamSettingsPublication(root)))
+    return listGoldbergIni(root)
+  return withColdClientOutput(appId, installPath, async (output) => {
+    await recoverSteamSettingsPublication(output)
+    return listGoldbergIni(output)
   })
 }
 
@@ -236,24 +246,34 @@ async function withColdClientOutput<T>(
   const installRoot = await realpath(installPath)
   const release = await acquireOutputLock(installRoot, database.dataRoot)
   try {
-    if (database.getLibraryEntry(appId)?.installPath !== installPath)
-      throw new Error('The game install directory has changed')
-    if (queue.isBusyForApp(appId))
-      throw new Error(
-        'Wait for the game operation to finish before accessing configuration',
-      )
-    if (await coldClientReplacement.hasUnresolvedJournal(installRoot, appId))
-      throw new Error(
-        'Repair the interrupted ColdClient setup before accessing configuration',
-      )
-    const root = join(installRoot, '_ColdClient')
-    const directory = await lstat(root, { throwIfNoEntry: false })
-    if (directory && !directory.isDirectory())
-      throw new Error('The _ColdClient directory is unsafe')
-    return await run(root)
+    return await run(
+      await inspectColdClientOutput(appId, installPath, installRoot),
+    )
   } finally {
     await release()
   }
+}
+
+async function inspectColdClientOutput(
+  appId: number,
+  installPath: string,
+  installRoot: string,
+) {
+  if (database.getLibraryEntry(appId)?.installPath !== installPath)
+    throw new Error('The game install directory has changed')
+  if (queue.isBusyForApp(appId))
+    throw new Error(
+      'Wait for the game operation to finish before accessing configuration',
+    )
+  if (await coldClientReplacement.hasUnresolvedJournal(installRoot, appId))
+    throw new Error(
+      'Repair the interrupted ColdClient setup before accessing configuration',
+    )
+  const root = join(installRoot, '_ColdClient')
+  const directory = await lstat(root, { throwIfNoEntry: false })
+  if (directory && !directory.isDirectory())
+    throw new Error('The _ColdClient directory is unsafe')
+  return root
 }
 
 async function generateGameSteamSettings(appId: number) {
@@ -468,11 +488,16 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         }
       },
       getGoldbergIni({ appId }) {
-        return withGoldbergIni(appId, listGoldbergIni)
+        return getGoldbergConfiguration(appId)
       },
       saveGoldbergIni({ appId, path, revision, edits }) {
-        return withGoldbergIni(appId, (root) =>
-          saveGoldbergIni(root, path, revision, edits),
+        return withColdClientOutput(
+          appId,
+          goldbergInstallPath(appId),
+          async (root) => {
+            await recoverSteamSettingsPublication(root)
+            return saveGoldbergIni(root, path, revision, edits)
+          },
         )
       },
       getColdClientDependencies() {

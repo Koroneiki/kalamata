@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -35,6 +35,41 @@ test('INI edits preserve comments, formatting, and encoding, and reject stale ed
       ]),
     ).rejects.toThrow('changed on disk')
     expect(await readFile(filename)).toEqual(expected)
+  } finally {
+    await removeTemporaryDirectory(root)
+  }
+})
+
+test('DLC changes update only known assignments, including mixed additions and removals', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'kalamata-goldberg-dlcs-'))
+  const path = 'steam_settings/configs.app.ini'
+  try {
+    await mkdir(join(root, 'steam_settings'))
+    await writeFile(
+      join(root, path),
+      '[app::dlcs]\r\n;1234=Example DLC\r\n100=First=DLC\r\n[app::dlcs]\r\n200=Second\r\n[app::paths]\r\n100=unchanged',
+    )
+    const [initial] = await listGoldbergIni(root)
+    expect(initial!.dlcs.map(({ appId }) => appId)).toEqual(['100', '200'])
+    await expect(
+      saveGoldbergIni(root, path, initial!.revision, [
+        { line: 2, value: 'New name' },
+      ]),
+    ).rejects.toThrow()
+    const disabled = await saveGoldbergIni(root, path, initial!.revision, [
+      { appId: '200', enabled: false },
+    ])
+    const updated = await saveGoldbergIni(root, path, disabled.revision, [
+      { appId: '100', enabled: false },
+      { appId: '200', enabled: true },
+    ])
+    expect(updated.dlcs).toEqual([
+      { appId: '100', name: 'First=DLC', enabled: false },
+      { appId: '200', name: 'Second', enabled: true },
+    ])
+    expect(await readFile(join(root, path), 'utf8')).toBe(
+      '[app::dlcs]\r\n;1234=Example DLC\r\n[app::dlcs]\r\n200=Second\r\n[app::paths]\r\n100=unchanged',
+    )
   } finally {
     await removeTemporaryDirectory(root)
   }
