@@ -644,11 +644,14 @@ export function replacementJournalPath(
 }
 
 export async function hasColdClientRecoveryJournal(
-  installRootInput: string,
+  savedInstallRoot: string,
   dataRoot: string,
 ): Promise<boolean> {
-  const installRoot = await canonicalDirectory(installRootInput)
-  return (await readJournal(installRoot, dataRoot)) !== null
+  // The saved path is canonical, and its journal can outlive the game folder.
+  return (
+    (await lstatOrNull(replacementJournalPath(savedInstallRoot, dataRoot))) !==
+    null
+  )
 }
 
 async function readJournal(

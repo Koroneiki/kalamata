@@ -198,6 +198,23 @@ export class KalamataDatabase {
     this.sqlite.query('DELETE FROM library WHERE app_id = ?').run(appId)
   }
 
+  forgetInstallation(appId: number, installPath: string): void {
+    this.sqlite.transaction(() => {
+      if (
+        this.getLibraryEntry(appId)?.installPath !== installPath ||
+        this.hasQueuedApplication(appId)
+      )
+        throw new Error(
+          'The saved installation changed. Refresh and try again.',
+        )
+      this.sqlite
+        .query('DELETE FROM library_depot_installs WHERE app_id = ?')
+        .run(appId)
+      this.deleteColdClientInstallation(appId)
+      this.clearUnusedInstallPath(appId)
+    })()
+  }
+
   // fallow-ignore-next-line unused-class-member
   getSettings(defaults: AppSettings): AppSettings {
     this.validateSettings(defaults)
@@ -368,8 +385,6 @@ export class KalamataDatabase {
     })()
   }
 
-  // Reserved for installation lifecycle cleanup in the remaining core-update slice.
-  // fallow-ignore-next-line unused-class-member
   deleteColdClientInstallation(appId: number): void {
     validateId(appId, 'appId')
     this.sqlite

@@ -1,7 +1,10 @@
 import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { z } from 'zod'
-import { canonicalizeInstallDirectory } from '../../db/validation.ts'
+import {
+  canonicalizeInstallDirectory,
+  installPathComparisonKey,
+} from '../../db/validation.ts'
 import type { SteamService } from '../index.ts'
 import { writeDurableJson } from '../filesystem/durable-json.ts'
 
@@ -25,16 +28,25 @@ export class InstallDirectoryService {
 
   async get(appId: number): Promise<string | null> {
     const baseDirectory = await this.lastDirectory()
-    return baseDirectory ? this.installPath(appId, baseDirectory) : null
+    return baseDirectory
+      ? (await this.installDestination(appId, baseDirectory)).path
+      : null
   }
 
   async select(appId: number): Promise<string | null> {
     const selected = await this.pickDirectory(await this.lastDirectory())
     if (!selected) return null
-    const { path: baseDirectory } = await canonicalizeInstallDirectory(selected)
-    // Remember only the confirmed parent, never a game's derived install path.
-    await writeDurableJson(this.#historyPath, { baseDirectory })
-    return this.installPath(appId, baseDirectory)
+    const { path: directory } = await canonicalizeInstallDirectory(selected)
+    let destination: { path: string; baseDirectory: string } | undefined
+    try {
+      destination = await this.installDestination(appId, directory)
+    } finally {
+      // Remember the parent for the next game even if Steam metadata is unavailable.
+      await writeDurableJson(this.#historyPath, {
+        baseDirectory: destination?.baseDirectory ?? directory,
+      })
+    }
+    return destination.path
   }
 
   private async lastDirectory(): Promise<string | null> {
@@ -49,10 +61,7 @@ export class InstallDirectoryService {
     }
   }
 
-  private async installPath(
-    appId: number,
-    baseDirectory: string,
-  ): Promise<string> {
+  private async installDestination(appId: number, directory: string) {
     const product = await this.products.getProductInfo(appId)
     const name = productSchema.safeParse(product.appinfo).data?.config
       ?.installdir
@@ -63,6 +72,13 @@ export class InstallDirectoryService {
       !/[<>:"/\\|?*\p{Cc}]/u.test(name) &&
       !/[. ]$/u.test(name) &&
       !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name)
-    return join(baseDirectory, valid ? name : `App ${appId}`)
+    const folder = valid ? name : `App ${appId}`
+    if (
+      installPathComparisonKey(basename(directory)) ===
+      installPathComparisonKey(folder)
+    ) {
+      return { path: directory, baseDirectory: dirname(directory) }
+    }
+    return { path: join(directory, folder), baseDirectory: directory }
   }
 }

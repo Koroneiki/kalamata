@@ -45,7 +45,12 @@ defineEmits<{
 
 const operationPanel = ref<{ focusHeading: () => void } | null>(null)
 const showLocalActions = computed(
-  () => Boolean(props.app.installPath) || props.localActions.hasInstalledDepots,
+  () =>
+    !props.app.installPathMissing &&
+    (Boolean(props.app.installPath) || props.localActions.hasInstalledDepots),
+)
+const primaryActionLabel = computed(() =>
+  props.app.installPathMissing ? 'Files missing' : props.primaryAction.label,
 )
 
 defineExpose({
@@ -68,7 +73,7 @@ defineExpose({
     >
       <Trash2 v-if="primaryAction.label === 'Uninstall'" aria-hidden="true" />
       <Download v-else aria-hidden="true" />
-      {{ primaryAction.label }}
+      {{ primaryActionLabel }}
     </Button>
     <Button
       v-else
@@ -115,5 +120,23 @@ defineExpose({
         <Settings aria-hidden="true" />
       </Button>
     </div>
+  </div>
+  <div
+    v-if="app.installPathMissing"
+    class="bg-muted/40 mb-5 flex flex-wrap items-center justify-between gap-3 rounded-md border p-3 text-sm"
+  >
+    <div class="min-w-0">
+      <p class="font-medium">The saved install folder is missing.</p>
+      <p class="text-muted-foreground mt-1 break-all">{{ app.installPath }}</p>
+    </div>
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      :disabled="localActions.globalOperationBusy"
+      @click="$emit('openSettings')"
+    >
+      Manage missing installation
+    </Button>
   </div>
 </template>

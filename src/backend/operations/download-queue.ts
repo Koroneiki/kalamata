@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
+import { hasColdClientRecoveryJournal } from '../cold-client/replacement.ts'
 import type {
   ApplicationDepotInput,
   ReconcileApplicationOptions,
@@ -11,6 +12,7 @@ import type {
   ApplicationTransactionResult,
   ResumableApplicationTransaction,
 } from '../depot/install/transaction/types.ts'
+import { acquireOutputLock } from '../depot/install/output-lock.ts'
 import { ApplicationTransactionError } from '../depot/install/transaction/types.ts'
 import {
   archiveUnresolvedApplicationTransaction,
@@ -19,13 +21,18 @@ import {
   discardQueuedPrecommitApplicationTransaction,
   getResumableApplicationTransaction,
   hasCommitReadyApplicationTransaction,
+  hasPendingApplicationTransaction,
 } from '../depot/install/transaction/recovery.ts'
 import type { ProductInfoResult } from '../steam/types.ts'
 import type {
   ApplicationQueueItem,
   KalamataDatabase,
 } from '../../db/database.ts'
-import { validateId, validateManifestId } from '../../db/validation.ts'
+import {
+  isInstallPathMissing,
+  validateId,
+  validateManifestId,
+} from '../../db/validation.ts'
 import type {
   ActiveOperationState,
   ApplicationOperationPreview,
@@ -257,6 +264,30 @@ export class DownloadQueueCoordinator {
       this.#failedOperations.delete(appId)
       this.emitState()
       return result
+    })
+  }
+
+  forgetMissingInstallation(appId: number, installPath: string): Promise<void> {
+    return this.runWhileAppIdle(appId, async () => {
+      const { dataRoot } = this.database
+      // Use the same lock as depot and ColdClient work before releasing the path.
+      if (this.database.getLibraryEntry(appId)?.installPath !== installPath)
+        throw new Error(
+          'The saved installation changed. Refresh and try again.',
+        )
+      const release = await acquireOutputLock(installPath, dataRoot)
+      try {
+        if (
+          (await hasPendingApplicationTransaction(installPath, dataRoot)) ||
+          (await hasColdClientRecoveryJournal(installPath, dataRoot))
+        )
+          throw new Error('This installation has unfinished work.')
+        if (!(await isInstallPathMissing(installPath)))
+          throw new Error('The saved install folder is no longer missing.')
+        this.database.forgetInstallation(appId, installPath)
+      } finally {
+        await release()
+      }
     })
   }
 

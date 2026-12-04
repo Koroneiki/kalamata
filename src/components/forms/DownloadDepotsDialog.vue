@@ -47,8 +47,14 @@ const { directory, select, path } = useInstallDirectory(
   () => props.app.appId,
   () => props.open && !props.app.installPath,
 )
-const selectedPath = computed(() => props.app.installPath ?? path.value ?? '')
+const selectedPath = computed(() =>
+  props.app.installPathMissing
+    ? ''
+    : (props.app.installPath ?? path.value ?? ''),
+)
 const directoryError = computed(() => {
+  if (props.app.installPathMissing)
+    return 'Reconnect the drive or open the game in your library to manage its missing installation.'
   const error = directory.error.value
   return pathError.value || (error instanceof Error ? error.message : '')
 })
@@ -57,10 +63,11 @@ const startError = ref('')
 const previewError = ref('')
 const choosingPath = select.isLoading
 // The picker suspends install eligibility, not the displayed directory choice.
-const displayedPath = computed(() =>
-  choosingPath.value
-    ? (props.app.installPath ?? directory.data.value ?? '')
-    : selectedPath.value,
+const displayedPath = computed(
+  () =>
+    props.app.installPath ??
+    (choosingPath.value ? directory.data.value : path.value) ??
+    '',
 )
 const starting = ref(false)
 const downloadStarted = ref(false)
@@ -262,6 +269,7 @@ function handleCloseAutoFocus(event: Event) {
 
 async function chooseDirectory() {
   pathError.value = ''
+  startError.value = ''
   try {
     await select.mutateAsync(props.app.appId)
   } catch (error) {

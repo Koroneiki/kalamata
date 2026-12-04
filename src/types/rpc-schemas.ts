@@ -399,6 +399,7 @@ const appDetailsSchema = strict({
   ...summaryFields,
   inLibrary: z.boolean(),
   installPath: z.string().nullable(),
+  installPathMissing: z.literal(true).optional(),
   installedDepotIds: z.array(steamIdSchema),
   depots: z.array(appDepotSchema),
   currentPublicBuild: publicBuildSnapshotSchema.nullable().optional(),
@@ -565,6 +566,10 @@ const rpcRequestSchemas = {
   }),
   getInstallDirectory: idRequestSchema,
   selectInstallDirectory: idRequestSchema,
+  forgetMissingInstallation: strict({
+    appId: steamIdSchema,
+    installPath: z.string().min(1),
+  }),
   startDownload: strict({
     appId: steamIdSchema,
     installPath: z.string(),
@@ -668,6 +673,7 @@ export const rpcResponseSchemas = {
   setDepotPinned: z.void(),
   getInstallDirectory: z.string().nullable(),
   selectInstallDirectory: z.string().nullable(),
+  forgetMissingInstallation: z.void(),
   startDownload: downloadQueueSnapshotSchema,
   queueDepotUpdate: downloadQueueSnapshotSchema,
   previewApplicationOperation: strict({

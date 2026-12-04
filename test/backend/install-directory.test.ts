@@ -78,6 +78,19 @@ test('restores only the base folder across restarts and successive games', async
   expect(await readdir(games)).toEqual([])
 })
 
+test('uses an already named game folder directly and suggests siblings for other games', async () => {
+  const game = join(games, 'Rayman Legends')
+  await mkdir(game)
+  selection = game
+
+  expect(await service('Rayman Legends').select(10)).toBe(game)
+  expect(await service('Rayman Legends').get(10)).toBe(game)
+  expect(await service('Another Game').get(20)).toBe(
+    join(games, 'Another Game'),
+  )
+  expect(await readdir(game)).toEqual([])
+})
+
 test('a confirmed choice is remembered even if app metadata is temporarily unavailable', async () => {
   const directory = new InstallDirectoryService(
     root,

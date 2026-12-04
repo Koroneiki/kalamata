@@ -292,6 +292,18 @@ export async function hasRepairFallback(
   }
 }
 
+export async function hasPendingApplicationTransaction(
+  outputDirectory: string,
+  dataRoot: string,
+): Promise<boolean> {
+  const stateRoot = installStateDirectory(dataRoot, outputDirectory)
+  const entries = await readDirectoryIfExists(join(stateRoot, 'transactions'))
+  return (
+    Boolean(entries?.length) ||
+    (await hasRepairFallback(outputDirectory, dataRoot))
+  )
+}
+
 export async function discardPrecommitApplicationTransaction(
   outputDirectory: string,
   dataRoot: string,

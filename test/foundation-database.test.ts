@@ -462,6 +462,11 @@ describe('foundation database', () => {
     await expect(
       db.assertInstallPathAvailable(10, fresh, true),
     ).rejects.toThrow('cannot change')
+
+    await symlink(original, original, 'dir')
+    await expect(db.assertInstallPathAvailable(11, fresh, true)).resolves.toBe(
+      fresh,
+    )
   })
 
   test('retains the install path until an empty reconciliation is released', async () => {

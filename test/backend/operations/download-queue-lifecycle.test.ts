@@ -1,7 +1,8 @@
 import { afterEach, expect, mock } from 'bun:test'
-import { mkdir, realpath, stat, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { installStateDirectory } from '../../../src/backend/depot/install/internal-paths.ts'
+import { normalizeAppDetails } from '../../../src/backend/apps/product-normalizer.ts'
 import type { ProductInfoResult } from '../../../src/backend/steam/types.ts'
 import { getResumableApplicationTransaction } from '../../../src/backend/depot/install/transaction/recovery.ts'
 import { DownloadHistory } from '../../../src/backend/downloads/download-history.ts'
@@ -140,6 +141,91 @@ test('a rejected install does not create the proposed game folder', async () => 
       queue.start({ appId: 999, installPath, depotIds: [DEPOTS[0].depotId] }),
     ).rejects.toThrow('not in library')
     expect(await stat(installPath).catch(() => null)).toBeNull()
+  } finally {
+    await queue.shutdown()
+  }
+})
+
+test('a missing installation can be forgotten and installed again in a new folder', async () => {
+  const fixture = await setup()
+  await install(fixture, DEPOTS[0])
+  const original = fixture.database.getLibraryEntry(APP_ID)!
+  const moved = join(fixture.root, 'Moved Install')
+  const corrected = join(fixture.root, 'Corrected Install')
+  await rename(fixture.installPath, moved)
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: successfulReconciliation,
+    },
+    fixture.database,
+  )
+
+  try {
+    expect(
+      await normalizeAppDetails(products(), fixture.database),
+    ).toMatchObject({
+      inLibrary: true,
+      installPath: fixture.installPath,
+      installPathMissing: true,
+      installedDepotIds: [DEPOTS[0].depotId],
+    })
+    await queue.forgetMissingInstallation(APP_ID, fixture.installPath)
+    expect(fixture.database.getLibraryEntry(APP_ID)).toEqual({
+      ...original,
+      installPath: null,
+      hasInstalledDepots: false,
+    })
+    expect((await stat(moved)).isDirectory()).toBe(true)
+
+    await queue.start({
+      appId: APP_ID,
+      installPath: corrected,
+      depotIds: [DEPOTS[0].depotId],
+    })
+    await waitForTerminal(queue)
+    expect(queue.getOperationState().status).toBe('completed')
+    expect(fixture.database.getLibraryEntry(APP_ID)).toMatchObject({
+      installPath: corrected,
+      hasInstalledDepots: true,
+    })
+  } finally {
+    await queue.shutdown()
+  }
+})
+
+test('forgetting refuses a folder that exists or still has unfinished work', async () => {
+  const fixture = await setup()
+  await install(fixture, DEPOTS[0])
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: successfulReconciliation,
+    },
+    fixture.database,
+  )
+
+  try {
+    await expect(
+      queue.forgetMissingInstallation(APP_ID, fixture.installPath),
+    ).rejects.toThrow('no longer missing')
+
+    await rm(fixture.installPath, { recursive: true })
+    const pending = join(
+      installStateDirectory(fixture.database.dataRoot, fixture.installPath),
+      'transactions',
+      'interrupted',
+    )
+    await mkdir(pending, { recursive: true })
+    await writeFile(join(pending, 'commit-ready'), '')
+    await expect(
+      queue.forgetMissingInstallation(APP_ID, fixture.installPath),
+    ).rejects.toThrow('unfinished work')
+    expect(fixture.database.getLibraryEntry(APP_ID)).toMatchObject({
+      installPath: fixture.installPath,
+      hasInstalledDepots: true,
+    })
+    expect((await stat(pending)).isDirectory()).toBe(true)
   } finally {
     await queue.shutdown()
   }

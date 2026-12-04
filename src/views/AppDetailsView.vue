@@ -42,6 +42,7 @@ import { useCustomManifest } from '@/composables/use-custom-manifest'
 import { useAvailableUpdates } from '@/composables/use-available-updates'
 import { useDepotResourceAcquisition } from '@/composables/use-depot-resource-acquisition'
 import { openInstallDirectory } from '@/api/apps'
+import { forgetMissingInstallation } from '@/api/install-directory'
 import { refreshGoldberg } from '@/api/steam-settings'
 import {
   removeColdClient as requestRemoveColdClient,
@@ -128,6 +129,25 @@ const addMutation = useMutation({
 })
 const removeMutation = useMutation({
   mutation: (id: number) => removeLibraryEntry(id),
+})
+const forgetInstallation = useMutation({
+  mutation: ({ appId, path }: { appId: number; path: string }) =>
+    forgetMissingInstallation(appId, path),
+  async onSuccess(_, { appId: id }) {
+    availableUpdates.removeApp(id)
+    await Promise.all([
+      invalidateDetailsAndLibrary(id),
+      queryCache.invalidateQueries({
+        key: coldClientQueryKeys.status(id),
+        exact: true,
+      }),
+    ])
+  },
+  onError(error, { appId: id }) {
+    if (appId.value !== id) return
+    mutationError.value = error instanceof Error ? error.message : String(error)
+    void refetch()
+  },
 })
 const pinMutation = useMutation({
   mutation: ({
@@ -409,7 +429,10 @@ const depotActionBusy = computed(
     preparingCurrentBuild.value,
 )
 const canUseBuilds = computed(
-  () => data.value?.inLibrary === true && !depotActionBusy.value,
+  () =>
+    data.value?.inLibrary === true &&
+    !data.value.installPathMissing &&
+    !depotActionBusy.value,
 )
 const canReviewCurrentBuild = computed(
   () => canUseBuilds.value && selectedDepotIds.value.length > 0,
@@ -446,8 +469,17 @@ const coldClientMutationBusy = computed(
       .getEntries({ key: coldClientDependencyUpdateMutationKey })
       .some((entry) => entry.asyncStatus.value === 'loading'),
 )
+const forgetInstallationDisabled = computed(
+  () =>
+    globalOperationBusy.value ||
+    coldClientMutationBusy.value ||
+    forgetInstallation.isLoading.value,
+)
 const hasLocalInstallationActions = computed(
-  () => hasInstalledDepots.value || repairRequiredForApp.value,
+  () =>
+    hasInstalledDepots.value ||
+    repairRequiredForApp.value ||
+    Boolean(data.value?.installPathMissing),
 )
 const hasColdClient = computed(
   () =>
@@ -674,6 +706,19 @@ async function focusDownloadQueue() {
   operationPanel.value?.focusHeading()
 }
 
+function openGameSettings() {
+  gameSettingsOpen.value = true
+  void refetch()
+}
+
+function forgetSavedInstallation() {
+  const path = data.value?.installPath
+  if (!path) return
+  gameSettingsOpen.value = false
+  mutationError.value = ''
+  forgetInstallation.mutate({ appId: appId.value, path })
+}
+
 async function verifyGameFiles() {
   mutationError.value = ''
   gameSettingsOpen.value = false
@@ -683,6 +728,7 @@ async function verifyGameFiles() {
     operationPanel.value?.focusHeading()
   } catch (error) {
     mutationError.value = error instanceof Error ? error.message : String(error)
+    void refetch()
   }
 }
 
@@ -692,6 +738,7 @@ async function browseLocalFiles() {
     await openInstallDirectoryMutation.mutateAsync(appId.value)
   } catch (error) {
     mutationError.value = error instanceof Error ? error.message : String(error)
+    void refetch()
   }
 }
 </script>
@@ -746,14 +793,15 @@ async function browseLocalFiles() {
             :local-actions="{
               hasInstalledDepots: hasLocalInstallationActions,
               browsePending: openInstallDirectoryMutation.isLoading.value,
-              globalOperationBusy,
+              globalOperationBusy:
+                globalOperationBusy || forgetInstallation.isLoading.value,
             }"
             :operation-for-app="operationForApp"
             :operation-finished="operationFinished"
             @open-download="openDownload"
             @add-to-library="addToLibrary"
             @browse="browseLocalFiles"
-            @open-settings="gameSettingsOpen = true"
+            @open-settings="openGameSettings"
           />
 
           <p
@@ -892,8 +940,11 @@ async function browseLocalFiles() {
           :open="gameSettingsOpen"
           :app-name="data.name"
           :verify-disabled="globalOperationBusy"
+          :install-path-missing="data.installPathMissing"
+          :forget-disabled="forgetInstallationDisabled"
           @update:open="gameSettingsOpen = $event"
           @verify="verifyGameFiles"
+          @forget="forgetSavedInstallation"
         />
       </template>
     </AppDetailsQueryState>

@@ -59,7 +59,7 @@ const pathParts = computed(() => {
       </div>
       <span
         v-else-if="selectedPath"
-        class="min-w-0 flex-1 truncate font-mono text-xs"
+        class="min-w-0 flex-1 font-mono text-xs break-all"
         :aria-label="`Install path: ${selectedPath}`"
         >{{ pathParts.base
         }}<span class="text-primary dark:text-ring">{{
@@ -77,9 +77,14 @@ const pathParts = computed(() => {
         :disabled="loading || choosingPath"
         @click="$emit('choose')"
       >
-        {{ chooseLabel }}
+        {{ chooseLabel
+        }}<span v-if="!choosingPath" class="sr-only"> install directory</span>
       </Button>
     </div>
+    <p v-if="!installPath" class="text-muted-foreground text-xs">
+      Choose a parent folder for Kalamata to create the game folder, or choose
+      an existing folder with the game’s folder name.
+    </p>
     <p v-if="pathError" class="text-destructive text-xs" role="alert">
       {{ pathError }}
     </p>

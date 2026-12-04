@@ -23,7 +23,7 @@ export function depotKeyFromHex(value: string): Buffer {
   return Buffer.from(depotKeyHexSchema.parse(value), 'hex')
 }
 
-function installPathComparisonKey(path: string): string {
+export function installPathComparisonKey(path: string): string {
   return process.platform === 'darwin' || process.platform === 'win32'
     ? path.toLowerCase()
     : path
@@ -32,16 +32,17 @@ function installPathComparisonKey(path: string): string {
 export async function savedInstallPathComparisonKey(
   path: string,
 ): Promise<string> {
-  const resolved = await realpath(path).catch(
-    (error: NodeJS.ErrnoException) => {
-      // Keep an unavailable folder reserved under its last known canonical path.
-      if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? '')) {
-        return path
-      }
-      throw error
-    },
-  )
+  // An unavailable saved folder still reserves its last known canonical path.
+  const resolved = await realpath(path).catch(() => path)
   return installPathComparisonKey(resolved)
+}
+
+export async function isInstallPathMissing(path: string): Promise<boolean> {
+  // Inspect the entry itself so a dangling link is not treated as a deleted folder.
+  return lstat(path).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+  )
 }
 
 export async function canonicalizeInstallDirectory(

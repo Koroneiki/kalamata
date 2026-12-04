@@ -91,6 +91,7 @@ export type AppDepot = EligibleAppDepot | IneligibleAppDepot
 export interface AppDetails extends AppSummary {
   inLibrary: boolean
   installPath: string | null
+  installPathMissing?: true
   installedDepotIds: number[]
   depots: AppDepot[]
   currentPublicBuild?: PublicBuildSnapshot | null

@@ -8,7 +8,7 @@ import type {
 import type { InstallRow, KalamataDatabase } from '../../db/database.ts'
 import { z } from 'zod'
 import { validateManagedManifest } from '../../db/manifest-files.ts'
-import { depotKeyFromHex } from '../../db/validation.ts'
+import { depotKeyFromHex, isInstallPathMissing } from '../../db/validation.ts'
 import type { ProductInfo, ProductInfoResult } from '../steam/types.ts'
 import { manifestIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
 import { getCurrentPublicBuild } from './build-history/anchor.ts'
@@ -111,6 +111,7 @@ export async function normalizeAppDetails(
 ): Promise<AppDetails> {
   const product = products.baseProduct
   const library = database.getLibraryEntry(product.appId)
+  const installPath = library?.installPath ?? null
   const installedRows = database.getInstalls(product.appId)
   const installs = new Map(installedRows.map((row) => [row.depotId, row]))
   const depots: AppDepot[] = []
@@ -132,14 +133,17 @@ export async function normalizeAppDetails(
       await normalizeHiddenInstall(installed, product.appId, database),
     )
   }
-  return {
+  const details: AppDetails = {
     ...normalizeAppSummary(product),
     inLibrary: library !== null,
-    installPath: library?.installPath ?? null,
+    installPath,
     installedDepotIds: installedRows.map(({ depotId }) => depotId),
     depots,
     currentPublicBuild: getCurrentPublicBuild(product),
   }
+  if (installPath && (await isInstallPathMissing(installPath)))
+    details.installPathMissing = true
+  return details
 }
 
 function publicDepotEntries(product: ProductInfo) {

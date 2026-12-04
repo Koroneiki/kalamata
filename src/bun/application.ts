@@ -754,6 +754,14 @@ const rpc = BrowserView.defineRPC<AppRpc>({
       selectInstallDirectory({ appId }) {
         return installDirectory.select(appId)
       },
+      forgetMissingInstallation({ appId, installPath }) {
+        if (
+          coldClientJobs.hasPendingForApp(appId) ||
+          hasPendingGoldbergJobs(appId)
+        )
+          throw new Error('Wait for this game’s jobs to finish first.')
+        return queue.forgetMissingInstallation(appId, installPath)
+      },
       startDownload(request) {
         return queue.start(request)
       },
