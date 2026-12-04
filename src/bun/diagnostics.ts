@@ -48,6 +48,7 @@ type ErrorDiagnostic =
     }
   | ({ event: 'operation.failed'; error: Error } & OperationFailureContext)
   | { event: 'app.shutdown-failed'; error: Error }
+  | { event: 'window.icon-failed'; error: Error }
   | { event: 'recovery.failed'; error: Error; appId: number }
   | {
       event: 'process.uncaught-exception'

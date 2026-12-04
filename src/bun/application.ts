@@ -61,6 +61,7 @@ import { validatedRpcHandlers } from '../types/rpc-schemas.ts'
 import packageJson from '../../package.json' with { type: 'json' }
 import { getApplicationDiagnostics } from './diagnostics.ts'
 import { ApplicationUpdatePreparer } from './application-update.ts'
+import { setWindowsTitleBarIcon } from './windows-title-bar-icon.ts'
 
 const DEV_SERVER_URL = 'http://localhost:5173'
 const diagnostics = getApplicationDiagnostics()
@@ -1023,7 +1024,7 @@ startup = (async () => {
 })()
 await startup
 
-new BrowserWindow({
+const mainWindow = new BrowserWindow({
   title: 'Kalamata',
   frame: {
     x: 0,
@@ -1034,5 +1035,12 @@ new BrowserWindow({
   url: await getMainViewUrl(channel),
   rpc,
 })
+if (process.platform === 'win32') {
+  try {
+    setWindowsTitleBarIcon(mainWindow.ptr)
+  } catch (error) {
+    diagnostics.error({ event: 'window.icon-failed', error: asError(error) })
+  }
+}
 rpcReady = true
 diagnostics.info({ event: 'app.ready' })
