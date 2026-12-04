@@ -453,7 +453,8 @@ function steamCommunityImageUrl(
   hash: string,
   extension: 'ico' | 'jpg',
 ): string {
-  return `https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/${appId}/${hash}.${extension}`
+  // Some newer apps' icons aren't published under the legacy Steam Community path.
+  return `https://shared.akamai.steamstatic.com/community_assets/images/apps/${appId}/${hash}.${extension}`
 }
 
 function decimalString(value: SteamValue | undefined): string | null {
