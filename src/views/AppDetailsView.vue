@@ -12,6 +12,7 @@ import { useRoute, useRouter } from 'vue-router'
 import CustomManifestDialog from '@/components/forms/CustomManifestDialog.vue'
 import DownloadDepotsDialog from '@/components/forms/DownloadDepotsDialog.vue'
 import GameSettingsDialog from '@/components/forms/GameSettingsDialog.vue'
+import GameGoldbergPanel from '@/components/forms/GameGoldbergPanel.vue'
 import ColdClientSetupDialog from '@/components/forms/ColdClientSetupDialog.vue'
 import RemoveColdClientDialog from '@/components/forms/RemoveColdClientDialog.vue'
 import RemoveLibraryEntryDialog from '@/components/forms/RemoveLibraryEntryDialog.vue'
@@ -24,6 +25,7 @@ import { useHistoricalBuild } from '@/composables/use-historical-build'
 import { useBuildHistory } from '@/composables/use-build-history'
 import { historicalDepotSupported } from '@/utils/historical-targets'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   appQueryKeys,
   appDetailsQuery,
@@ -40,6 +42,7 @@ import { useCustomManifest } from '@/composables/use-custom-manifest'
 import { useAvailableUpdates } from '@/composables/use-available-updates'
 import { useDepotResourceAcquisition } from '@/composables/use-depot-resource-acquisition'
 import { openInstallDirectory } from '@/api/apps'
+import { refreshGoldberg } from '@/api/steam-settings'
 import {
   removeColdClient as requestRemoveColdClient,
   updateColdClientCore,
@@ -55,6 +58,7 @@ import {
 } from '@/stores/depot-operation-drafts'
 import { useOperationStore } from '@/stores/operation'
 import { useColdClientOperationStore } from '@/stores/cold-client-operation'
+import { useBackgroundDownloadsStore } from '@/stores/background-downloads'
 import type { AppDepot, AppDetails } from '@/types/rpc'
 import { filterDepots } from '@/utils/depots'
 import { publicReviewResources } from '@/utils/depot-operation'
@@ -65,6 +69,7 @@ const route = useRoute()
 const router = useRouter()
 const operation = useOperationStore()
 const coldClientOperation = useColdClientOperationStore()
+const backgroundDownloads = useBackgroundDownloadsStore()
 const availableUpdates = useAvailableUpdates()
 const depotDrafts = useDepotOperationDraftStore()
 const resourceAcquisition = useDepotResourceAcquisition()
@@ -105,6 +110,8 @@ const reviewingCurrentBuild = ref(false)
 const currentBuildError = ref('')
 const emptyManifestTargets = new Map<number, string>()
 const gameSettingsOpen = ref(false)
+const activeTab = ref<string | number>('depots')
+const goldbergPanel = ref<InstanceType<typeof GameGoldbergPanel>>()
 const removeDialogOpen = ref(false)
 const removeColdClientDialogOpen = ref(false)
 const coldClientSetupOpen = ref(false)
@@ -208,6 +215,14 @@ const {
 })
 
 watch(
+  appId,
+  (id) => {
+    if (id) void refreshGoldberg(id).catch(() => {})
+  },
+  { immediate: true },
+)
+
+watch(
   () => data.value,
   (app) => {
     if (app) {
@@ -217,6 +232,7 @@ watch(
         currentBuildError.value = ''
         reviewingCurrentBuild.value = false
         gameSettingsOpen.value = false
+        activeTab.value = 'depots'
         removeColdClientDialogOpen.value = false
         coldClientSetupOpen.value = false
         selectedPath.value = app.installPath ?? ''
@@ -420,6 +436,12 @@ const globalOperationBusy = computed(
 const coldClientMutationBusy = computed(
   () =>
     coldClientOperation.state.status === 'active' ||
+    backgroundDownloads.jobs.some(
+      (job) =>
+        job.kind === 'steam-settings' &&
+        job.appId === appId.value &&
+        job.status === 'active',
+    ) ||
     mutationCache
       .getEntries({ key: coldClientDependencyUpdateMutationKey })
       .some((entry) => entry.asyncStatus.value === 'loading'),
@@ -438,9 +460,6 @@ const coldClientRemovalMayApply = computed(
     Boolean(coldClientStatusError.value) ||
     hasColdClient.value,
 )
-const hasGameSettings = computed(
-  () => hasLocalInstallationActions.value || hasColdClient.value,
-)
 const canOpenDownload = computed(() => {
   const app = data.value
   if (!app || !canUseBuilds.value) return false
@@ -457,6 +476,11 @@ function openDownload() {
   if (hasInstalledDepots.value && !hasEligibleDepotControl.value)
     depotDrafts.editDepotIds(appId.value, [])
   dialogOpen.value = true
+}
+
+async function selectTab(tab: string | number) {
+  if (tab === activeTab.value) return
+  if (await (goldbergPanel.value?.confirmLeave() ?? true)) activeTab.value = tab
 }
 
 function reviewCurrentBuild() {
@@ -515,7 +539,6 @@ function openRemoveDialog() {
 }
 
 function openColdClientSetup() {
-  gameSettingsOpen.value = false
   mutationError.value = ''
   if (!coldClientReady.value) {
     void router.push('/settings')
@@ -527,7 +550,6 @@ function openColdClientSetup() {
 async function updateColdClient() {
   const targetAppId = appId.value
   mutationError.value = ''
-  gameSettingsOpen.value = false
   try {
     await updateColdClientCoreMutation.mutateAsync(targetAppId)
   } catch (error) {
@@ -539,7 +561,6 @@ async function updateColdClient() {
 }
 
 function openRemoveColdClientDialog() {
-  gameSettingsOpen.value = false
   removeColdClientError.value = ''
   removeColdClientDialogOpen.value = true
 }
@@ -700,7 +721,11 @@ async function browseLocalFiles() {
             type="button"
             size="icon-sm"
             variant="ghost"
-            :disabled="globalOperationBusy || coldClientMutationBusy"
+            :disabled="
+              globalOperationBusy ||
+              coldClientMutationBusy ||
+              goldbergPanel?.editorBlocked
+            "
             aria-label="Remove from library"
             title="Remove from library"
             @click="openRemoveDialog"
@@ -719,7 +744,7 @@ async function browseLocalFiles() {
               pending: addMutation.isLoading.value,
             }"
             :local-actions="{
-              hasInstalledDepots: hasGameSettings,
+              hasInstalledDepots: hasLocalInstallationActions,
               browsePending: openInstallDirectoryMutation.isLoading.value,
               globalOperationBusy,
             }"
@@ -739,37 +764,75 @@ async function browseLocalFiles() {
             {{ mutationError }}
           </p>
 
-          <DepotAccordion
-            :depots="selectionDepots"
-            :selected-depot-ids="selectedDepotIds"
-            :read-only="!data.inLibrary"
-            :selection-pending="depotActionBusy"
-            :acquiring-depot-ids="acquiringDepotIds"
-            :automatic-resource-acquisition="automaticResourceAcquisition"
-            :custom-manifest-targets="customManifestTargets"
-            @update:selected-depot-ids="updateSelectedDepots"
-            @acquire-resources="getDepotResources"
-            @edit-custom-manifest="editCustomManifest"
-          />
-          <p
-            v-if="manifestError"
-            class="text-destructive mt-3 text-sm"
-            role="alert"
+          <Tabs
+            :model-value="activeTab"
+            activation-mode="manual"
+            @update:model-value="selectTab"
           >
-            {{ manifestError }}
-          </p>
-          <BuildHistorySection
-            :key="appId"
-            :app="data"
-            :state="buildHistory"
-            :can-use="canUseBuilds"
-            :can-review-current="canReviewCurrentBuild"
-            :preparing-current="preparingCurrentBuild"
-            :acquiring-build-id="historicalBuild.acquiringBuildId.value"
-            :install-error="buildActionError"
-            @use-build="historicalBuild.useBuild"
-            @use-current="reviewCurrentBuild"
-          />
+            <TabsList aria-label="Game details" class="max-w-full">
+              <TabsTrigger value="depots">Depots</TabsTrigger>
+              <TabsTrigger value="build-history">Build History</TabsTrigger>
+              <TabsTrigger value="goldberg">Goldberg</TabsTrigger>
+            </TabsList>
+            <TabsContent value="depots">
+              <DepotAccordion
+                :depots="selectionDepots"
+                :selected-depot-ids="selectedDepotIds"
+                :read-only="!data.inLibrary"
+                :selection-pending="depotActionBusy"
+                :acquiring-depot-ids="acquiringDepotIds"
+                :automatic-resource-acquisition="automaticResourceAcquisition"
+                :custom-manifest-targets="customManifestTargets"
+                @update:selected-depot-ids="updateSelectedDepots"
+                @acquire-resources="getDepotResources"
+                @edit-custom-manifest="editCustomManifest"
+              />
+              <p
+                v-if="manifestError"
+                class="text-destructive mt-3 text-sm"
+                role="alert"
+              >
+                {{ manifestError }}
+              </p>
+            </TabsContent>
+            <TabsContent value="build-history">
+              <BuildHistorySection
+                :key="appId"
+                :app="data"
+                :state="buildHistory"
+                :can-use="canUseBuilds"
+                :can-review-current="canReviewCurrentBuild"
+                :preparing-current="preparingCurrentBuild"
+                :acquiring-build-id="historicalBuild.acquiringBuildId.value"
+                :install-error="buildActionError"
+                @use-build="historicalBuild.useBuild"
+                @use-current="reviewCurrentBuild"
+              />
+            </TabsContent>
+            <TabsContent value="goldberg" class="min-w-0 pt-3">
+              <GameGoldbergPanel
+                :key="data.appId"
+                ref="goldbergPanel"
+                :app-id="data.appId"
+                :has-install-path="Boolean(data.inLibrary && data.installPath)"
+                :cold-client-status="coldClientStatus"
+                :cold-client-ready="coldClientReady"
+                :cold-client-disabled="
+                  globalOperationBusy || coldClientMutationBusy
+                "
+                :steam-settings-available="
+                  Boolean(
+                    coldClientDependencies?.supported &&
+                    hasInstalledDepots &&
+                    data.installPath,
+                  )
+                "
+                @remove-cold-client="openRemoveColdClientDialog"
+                @setup-cold-client="openColdClientSetup"
+                @update-cold-client-core="updateColdClient"
+              />
+            </TabsContent>
+          </Tabs>
         </section>
 
         <template v-if="data.inLibrary">
@@ -824,28 +887,13 @@ async function browseLocalFiles() {
         />
 
         <GameSettingsDialog
-          v-if="data.inLibrary && hasGameSettings"
+          v-if="data.inLibrary && hasLocalInstallationActions"
           :key="data.appId"
           :open="gameSettingsOpen"
-          :app-id="data.appId"
           :app-name="data.name"
-          :verify-available="hasLocalInstallationActions"
           :verify-disabled="globalOperationBusy"
-          :cold-client-status="coldClientStatus"
-          :cold-client-ready="coldClientReady"
-          :cold-client-disabled="globalOperationBusy || coldClientMutationBusy"
-          :steam-settings-available="
-            Boolean(
-              coldClientDependencies?.supported &&
-              hasInstalledDepots &&
-              data.installPath,
-            )
-          "
           @update:open="gameSettingsOpen = $event"
           @verify="verifyGameFiles"
-          @remove-cold-client="openRemoveColdClientDialog"
-          @setup-cold-client="openColdClientSetup"
-          @update-cold-client-core="updateColdClient"
         />
       </template>
     </AppDetailsQueryState>

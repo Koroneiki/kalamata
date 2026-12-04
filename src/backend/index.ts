@@ -20,6 +20,7 @@ import type {
 import { ProductInfoService } from './steam/product-info-service.ts'
 import { SteamSession } from './steam/steam-session.ts'
 import type { SteamSettingsDefaults } from './steam-settings/default-output.ts'
+import type { SteamSettingsDepot } from './steam-settings/generator.ts'
 import type { StatsSchemaSource } from './steam-settings/stats-metadata.ts'
 import { networkFetch } from './shared/network-diagnostics.ts'
 import type { BackgroundDownloadCoordinator } from './downloads/background-download-coordinator.ts'
@@ -100,18 +101,24 @@ export class SteamService {
     dataRoot: string,
     defaults: SteamSettingsDefaults,
     readStatsSchema: StatsSchemaSource,
-    installedDepotIds: readonly number[],
+    installedDepots: readonly SteamSettingsDepot[],
+    beforePublish: () => void,
+    refresh?: 'load' | 'update',
   ) {
-    const { generateSteamSettings } =
+    const { generateSteamSettings, refreshSteamSettings } =
       await import('./steam-settings/generator.ts')
-    return generateSteamSettings(appId, outputParent, {
+    const options = {
       dataRoot,
       defaults,
       products: this.#products,
       session: this.#session,
       readStatsSchema,
-      installedDepotIds,
-    })
+      installedDepots,
+      beforePublish,
+    }
+    return refresh
+      ? refreshSteamSettings(appId, outputParent, options, refresh === 'update')
+      : generateSteamSettings(appId, outputParent, options)
   }
 
   // fallow-ignore-next-line unused-class-member

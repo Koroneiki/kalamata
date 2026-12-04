@@ -12,6 +12,7 @@ import {
   applicationUpdateQueryKey,
   coldClientDependenciesQueryKey,
   coldClientQueryKeys,
+  goldbergIniQueryKey,
   libraryQueryKey,
 } from '@/composables/queries'
 import { useDownloadTransfer } from '@/composables/use-download-transfer'
@@ -47,6 +48,13 @@ export const useBackgroundDownloadsStore = defineStore(
       for (const job of snapshot.jobs) {
         if (job.status !== 'completed' || prior.get(job.id) === 'completed')
           continue
+        if (job.kind === 'steam-settings' && job.appId !== null) {
+          void queryCache.invalidateQueries({
+            key: goldbergIniQueryKey(job.appId),
+            exact: true,
+          })
+          continue
+        }
         void queryCache.invalidateQueries({ key: libraryQueryKey, exact: true })
         if (job.kind === 'dependency') {
           void queryCache.invalidateQueries({

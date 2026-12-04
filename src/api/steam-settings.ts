@@ -26,3 +26,17 @@ export function signOutSteamStats() {
 export function generateSteamSettings(appId: number) {
   return request('generateSteamSettings', { appId })
 }
+
+export function refreshGoldberg(appId: number) {
+  return request('refreshGoldberg', { appId })
+}
+
+export function getGoldbergIni(appId: number) {
+  return request('getGoldbergIni', { appId })
+}
+
+export function saveGoldbergIni(
+  payload: Parameters<typeof request<'saveGoldbergIni'>>[1],
+) {
+  return request('saveGoldbergIni', payload)
+}

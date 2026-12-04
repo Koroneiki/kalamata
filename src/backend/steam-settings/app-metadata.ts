@@ -1,12 +1,14 @@
 import { z } from 'zod'
-import { steamIdSchema, steamIdStringSchema } from '../../types/schemas.ts'
+import { steamIdSchema } from '../../types/schemas.ts'
 import type { Fetcher } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
 import { parseSteamIds } from '../steam/steam-ids.ts'
 import { StoreBrowseClient } from '../steam/store-browse-client.ts'
 import type { ProductInfo } from '../steam/types.ts'
 import { ufsSchema } from './cloud-directories.ts'
-import { readSavedSettingsFile, savedIniSection } from './saved-settings.ts'
+import { dlcFields, readDlcCatalog } from './dlc-ini.ts'
+import { parseIni } from './ini.ts'
+import { readSavedIni } from './saved-settings.ts'
 import { steamMetadataTimeoutMs } from './steam-fetch.ts'
 
 const text = z.string().trim().catch('')
@@ -162,17 +164,26 @@ export async function buildDlcSettings(
   fetcher: Fetcher,
 ) {
   const { listedDlcAppIds, failedDlcAppIds } = dlc
-  const previous =
-    existing && listedDlcAppIds.length
-      ? await readSavedDlcNames(existing)
-      : undefined
+  const [active, remembered] = existing
+    ? await Promise.all([readSavedDlcNames(existing), readDlcCatalog(existing)])
+    : [new Map<string, string>(), new Map<string, string>()]
+  // The catalog retains names for removed assignments so regeneration cannot turn them back on.
+  const enabled = listedDlcAppIds.filter(
+    (id) => active.has(String(id)) || !remembered.has(String(id)),
+  )
   const { entries, namesUnavailable } = await buildDlcLabels(
-    dlc,
-    previous,
+    { ...dlc, listedDlcAppIds: enabled },
+    active,
     fetcher,
   )
+  // Active assignments are enabled even if an earlier toggle left a remembered name.
+  // Drop those names before a delisted assignment can disappear from the refreshed INI.
+  const disabled = [...remembered].filter(([id]) => !active.has(id))
   return {
     entries,
+    disabledCatalog: remembered.size
+      ? `${JSON.stringify(Object.fromEntries(disabled))}\n`
+      : undefined,
     warnings:
       failedDlcAppIds.length || namesUnavailable
         ? ['Some Steam DLC metadata was unavailable during generation.']
@@ -182,7 +193,7 @@ export async function buildDlcSettings(
 
 async function buildDlcLabels(
   { listedDlcAppIds, dlcProducts }: ListedDlcInfo,
-  previous: ReadonlyMap<number, string> | undefined,
+  previous: ReadonlyMap<string, string>,
   fetcher: Fetcher,
 ) {
   const names = new Map(
@@ -203,7 +214,7 @@ async function buildDlcLabels(
       const name =
         names.get(id) ||
         storeNames?.get(id) ||
-        previous?.get(id) ||
+        previous.get(String(id)) ||
         `Unknown Steam app ${id}`
       return `${id}=${dlcLabel(name)}`
     }),
@@ -218,14 +229,11 @@ function dlcLabel(name: string) {
 }
 
 async function readSavedDlcNames(existing: string) {
-  const ini = await readSavedSettingsFile(existing, 'configs.app.ini')
-  const names = new Map<number, string>()
-  for (const line of savedIniSection(ini ?? '', 'app::dlcs')?.slice(1) ?? []) {
-    const [key, ...value] = line.split('=')
-    if (!key || !value.length) continue
-    const id = steamIdStringSchema.safeParse(key.trim())
-    if (id.success)
-      names.set(id.data, value.join('=').trim().replaceAll('\0', ' '))
-  }
-  return names
+  const ini = await readSavedIni(existing, 'configs.app.ini')
+  return new Map(
+    dlcFields(parseIni(ini?.text ?? '')).map(({ key, value }) => [
+      key,
+      value.replaceAll('\0', ' '),
+    ]),
+  )
 }

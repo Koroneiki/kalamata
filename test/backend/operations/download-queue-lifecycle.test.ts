@@ -145,6 +145,56 @@ test('a rejected install does not create the proposed game folder', async () => 
   }
 })
 
+test('a game operation waits for same-game refresh and INI edits before reconciling', async () => {
+  const fixture = await setup()
+  const releaseRefresh = deferred<void>()
+  const releaseEdit = deferred<void>()
+  const editStarted = deferred<void>()
+  const claimed = deferred<void>()
+  let reconciled = false
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: async (options) => {
+        reconciled = true
+        return successfulReconciliation(options)
+      },
+    },
+    fixture.database,
+    undefined,
+    undefined,
+    (event) => {
+      if (event.event === 'operation.started') claimed.resolve()
+    },
+  )
+  const refresh = queue.runAppMaintenance(APP_ID, () => releaseRefresh.promise)
+  const edit = queue.runAppMaintenance(APP_ID, () => {
+    editStarted.resolve()
+    return releaseEdit.promise
+  })
+  try {
+    const download = queue.start({
+      appId: APP_ID,
+      installPath: fixture.installPath,
+      depotIds: [DEPOTS[0].depotId],
+    })
+    await claimed.promise
+    expect(reconciled).toBe(false)
+    releaseRefresh.resolve()
+    await editStarted.promise
+    expect(reconciled).toBe(false)
+    releaseEdit.resolve()
+    await download
+    await waitForTerminal(queue)
+    expect(queue.getOperationState().status).toBe('completed')
+  } finally {
+    releaseRefresh.resolve()
+    releaseEdit.resolve()
+    await Promise.all([refresh, edit])
+    await queue.shutdown()
+  }
+})
+
 test('reports correlated operation lifecycle totals', async () => {
   const fixture = await setup()
   const events: OperationLifecycleEvent[] = []

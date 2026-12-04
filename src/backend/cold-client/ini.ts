@@ -1,4 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises'
+import { decodeIni, encodeIni } from '../filesystem/ini-encoding.ts'
 
 interface ColdClientLoaderValues {
   executableRelativePath: string
@@ -15,12 +16,6 @@ export interface ColdClientLoaderIniValues {
 
 const keys = ['Exe', 'ExeCommandLine', 'AppId', 'DllsToInjectFolder'] as const
 type IniKey = (typeof keys)[number]
-type IniEncoding = 'utf8' | 'utf8-bom' | 'utf16le'
-
-interface DecodedIni {
-  text: string
-  encoding: IniEncoding
-}
 
 export async function updateColdClientLoaderIni(
   path: string,
@@ -86,32 +81,6 @@ export async function readColdClientLoaderIniValues(
   }
 }
 
-function decodeIni(source: Buffer): DecodedIni {
-  if (source.subarray(0, 2).equals(Buffer.from([0xff, 0xfe]))) {
-    return { text: source.subarray(2).toString('utf16le'), encoding: 'utf16le' }
-  }
-  if (source.subarray(0, 2).equals(Buffer.from([0xfe, 0xff]))) {
-    throw new Error('Big-endian ColdClient loader INI is not supported')
-  }
-  const hasBom = source.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))
-  const body = hasBom ? source.subarray(3) : source
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(body)
-  return { text, encoding: hasBom ? 'utf8-bom' : 'utf8' }
-}
-
 function isIniKey(value: string): value is IniKey {
   return keys.some((key) => key === value)
-}
-
-function encodeIni(text: string, encoding: IniEncoding): Buffer {
-  if (encoding === 'utf16le') {
-    return Buffer.concat([
-      Buffer.from([0xff, 0xfe]),
-      Buffer.from(text, 'utf16le'),
-    ])
-  }
-  const body = Buffer.from(text, 'utf8')
-  return encoding === 'utf8-bom'
-    ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body])
-    : body
 }

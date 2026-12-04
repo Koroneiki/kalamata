@@ -20,6 +20,7 @@
     "@vueuse/core",
     "adm-zip",
     "class-variance-authority",
+    "cn", // Used by the generated shadcn-vue Switch.
     "electrobun",
     "tailwindcss",
   ],

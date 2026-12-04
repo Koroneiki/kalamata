@@ -177,6 +177,7 @@ export class DownloadQueueCoordinator {
   #pausing = false
   #lastActiveServerUrls: string[] | undefined
   #cancelRequested = false
+  readonly #appMaintenance = new Map<number, Promise<unknown>>()
   readonly #repairRequirements = new Map<number, string>()
   // Keep failures visible on their game page and in Next up after another game starts.
   readonly #failedOperations = new Map<
@@ -236,6 +237,15 @@ export class DownloadQueueCoordinator {
     return this.#repairRequirements.has(appId) || this.hasDownloadForApp(appId)
   }
 
+  runAppMaintenance<Result>(
+    appId: number,
+    action: () => Promise<Result>,
+  ): Promise<Result | undefined> {
+    if (this.#shuttingDown || this.isBusyForApp(appId))
+      return Promise.resolve(undefined)
+    return this.serializeAppMaintenance(appId, action)
+  }
+
   runWhileAppIdle<Result>(
     appId: number,
     action: () => Promise<Result> | Result,
@@ -243,11 +253,29 @@ export class DownloadQueueCoordinator {
     validateId(appId, 'appId')
     return this.serializeAcceptance(async () => {
       this.assertAppAvailable(appId)
-      const result = await action()
+      const result = await this.serializeAppMaintenance(appId, action)
       this.#failedOperations.delete(appId)
       this.emitState()
       return result
     })
+  }
+
+  private serializeAppMaintenance<Result>(
+    appId: number,
+    action: () => Promise<Result> | Result,
+  ): Promise<Result> {
+    // Reserve this game's output before yielding, including while waiting for earlier maintenance.
+    const previous = this.#appMaintenance.get(appId) ?? Promise.resolve()
+    const run = () => {
+      if (this.#shuttingDown) throw new Error('Application is shutting down')
+      return action()
+    }
+    const maintenance = previous.then(run, run).finally(() => {
+      if (this.#appMaintenance.get(appId) === maintenance)
+        this.#appMaintenance.delete(appId)
+    })
+    this.#appMaintenance.set(appId, maintenance)
+    return maintenance
   }
 
   async start(request: StartDownloadRequest): Promise<DownloadQueueSnapshot> {
@@ -565,6 +593,7 @@ export class DownloadQueueCoordinator {
     await this.#pumpPromise
     await this.#runPromise
     await this.#controlPromise
+    await Promise.allSettled(this.#appMaintenance.values())
   }
 
   private begin(
@@ -1190,6 +1219,8 @@ export class DownloadQueueCoordinator {
             kind: item.kind,
             installPath: item.installPath,
           })
+          const maintenance = this.#appMaintenance.get(item.appId)
+          if (maintenance) await Promise.allSettled([maintenance])
           const request = await this.requestForQueueItem(item)
           this.begin(request, true)
           return firstFailure

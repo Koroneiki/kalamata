@@ -15,7 +15,14 @@ import type { Fetcher } from '../../src/backend/shared/network-diagnostics.ts'
 import { loadAchievementSettings } from '../../src/backend/steam-settings/achievement-metadata.ts'
 import { parseControllerVdf } from '../../src/backend/steam-settings/controller-vdf.ts'
 import type { SteamSettingsDefaults } from '../../src/backend/steam-settings/default-output.ts'
-import { generateSteamSettings } from '../../src/backend/steam-settings/generator.ts'
+import {
+  generateSteamSettings,
+  refreshSteamSettings,
+} from '../../src/backend/steam-settings/generator.ts'
+import {
+  listGoldbergIni,
+  saveGoldbergIni,
+} from '../../src/backend/steam-settings/ini-editor.ts'
 import { savedIniSection } from '../../src/backend/steam-settings/saved-settings.ts'
 import { parseStatsSchema } from '../../src/backend/steam-settings/stats-metadata.ts'
 import { ProductInfoService } from '../../src/backend/steam/product-info-service.ts'
@@ -203,7 +210,10 @@ test('generates published metadata and retains known DLC and inventory data on p
   const coldClient = join(root, '_ColdClient')
   const options = {
     dataRoot: join(root, 'data'),
-    installedDepotIds: [101, 102],
+    installedDepots: [101, 102].map((depotId) => ({
+      depotId,
+      installedManifestId: '1',
+    })),
     defaults,
     products,
     session,
@@ -334,7 +344,10 @@ test('generates published metadata and retains known DLC and inventory data on p
     apps.set(203, { common: {} })
     const partial = await generateSteamSettings(100, coldClient, {
       ...options,
-      installedDepotIds: [102, 101, 301],
+      installedDepots: [102, 101, 301].map((depotId) => ({
+        depotId,
+        installedManifestId: '1',
+      })),
     })
     expect(partial.warnings).toContain(
       'Some Steam DLC metadata was unavailable during generation.',
@@ -358,6 +371,124 @@ test('generates published metadata and retains known DLC and inventory data on p
       ],
     )
     expect(await read('depots.txt')).toBe('101\n102\n')
+
+    const iniFiles = await listGoldbergIni(coldClient)
+    const userIni = iniFiles.find(({ path }) =>
+      path.endsWith('configs.user.ini'),
+    )!
+    const language = userIni.sections
+      .flatMap(({ fields }) => fields)
+      .find(({ key }) => key === 'language')!
+    await saveGoldbergIni(coldClient, userIni.path, userIni.revision, [
+      { line: language.line, value: 'german' },
+    ])
+    await writeFile(
+      join(steamSettingsDirectory, 'configs.app.ini'),
+      (await read('configs.app.ini')).replace(
+        '203=Store-only add-on',
+        '203=My DLC label',
+      ) + '\n[custom]\n; Keep this comment\ncustom_key=custom=value\n',
+    )
+    apps.set(203, { common: { name: 'Updated Steam name' } })
+    products.clear(203)
+    await generateSteamSettings(100, coldClient, options)
+    await generateSteamSettings(100, coldClient, options)
+    expect(await read('configs.user.ini')).toContain('language=german')
+    expect(await read('configs.app.ini')).toContain('203=My DLC label')
+    expect(await read('configs.app.ini')).toContain(
+      '[custom]\n; Keep this comment\ncustom_key=custom=value\n',
+    )
+
+    const appIni = async () =>
+      (await listGoldbergIni(coldClient)).find(({ path }) =>
+        path.endsWith('configs.app.ini'),
+      )!
+    const beforeToggle = await appIni()
+    expect(beforeToggle.dlcs).toEqual([
+      { appId: '203', name: 'My DLC label', enabled: true },
+      { appId: '300', name: 'Updated add-on', enabled: true },
+    ])
+    await saveGoldbergIni(
+      coldClient,
+      beforeToggle.path,
+      beforeToggle.revision,
+      beforeToggle.dlcs.map(({ appId }) => ({ appId, enabled: false })),
+    )
+    await generateSteamSettings(100, coldClient, options)
+    const disabled = await appIni()
+    expect(disabled.dlcs).toEqual(
+      beforeToggle.dlcs.map((dlc) => ({ ...dlc, enabled: false })),
+    )
+    expect(await read('configs.app.ini')).not.toMatch(/^(?:203|300)=/mu)
+    const afterToggle = await saveGoldbergIni(
+      coldClient,
+      disabled.path,
+      disabled.revision,
+      [{ appId: '203', enabled: true }],
+    )
+    expect(afterToggle.dlcs).toEqual([
+      { appId: '203', name: 'My DLC label', enabled: true },
+      { appId: '300', name: 'Updated add-on', enabled: false },
+    ])
+    expect(await read('configs.app.ini')).toMatch(/^203=My DLC label$/mu)
+    expect(await read('configs.app.ini')).not.toMatch(/^300=/mu)
+
+    expect(
+      await refreshSteamSettings(100, coldClient, options, false),
+    ).toBeUndefined()
+    // A DLC can be added to Steam without an installed manifest changing.
+    apps.set(204, { common: { name: 'New add-on' } })
+    apps.set(100, { ...apps.get(100), extended: { listofdlc: '203,204' } })
+    expect(
+      await refreshSteamSettings(100, coldClient, options, false),
+    ).toBeDefined()
+    expect(await read('configs.app.ini')).toMatch(/^204=New add-on$/mu)
+    expect(await read('configs.app.ini')).not.toMatch(/^300=/mu)
+    expect(await read('configs.user.ini')).toContain('language=german')
+    expect(
+      await refreshSteamSettings(100, coldClient, options, false),
+    ).toBeUndefined()
+    expect(
+      await refreshSteamSettings(100, coldClient, options, true),
+    ).toBeDefined()
+
+    const updatedInstall = {
+      ...options,
+      installedDepots: options.installedDepots.map((depot) => ({
+        ...depot,
+        installedManifestId: '2',
+      })),
+    }
+    // A skipped or interrupted update is still detected on a later load.
+    expect(
+      await refreshSteamSettings(100, coldClient, updatedInstall, false),
+    ).toBeDefined()
+    expect(
+      await refreshSteamSettings(100, coldClient, updatedInstall, false),
+    ).toBeUndefined()
+
+    // An enabled DLC that temporarily disappears from Steam must be enabled
+    // again when it returns, even if it was once disabled in the editor.
+    const withNewDlc = await appIni()
+    const withoutNewDlc = await saveGoldbergIni(
+      coldClient,
+      withNewDlc.path,
+      withNewDlc.revision,
+      [{ appId: '204', enabled: false }],
+    )
+    await saveGoldbergIni(
+      coldClient,
+      withoutNewDlc.path,
+      withoutNewDlc.revision,
+      [{ appId: '204', enabled: true }],
+    )
+    apps.set(100, { ...apps.get(100), extended: { listofdlc: '203' } })
+    await refreshSteamSettings(100, coldClient, updatedInstall, true)
+    expect(await read('configs.app.ini')).not.toMatch(/^204=/mu)
+    apps.set(100, { ...apps.get(100), extended: { listofdlc: '203,204' } })
+    await refreshSteamSettings(100, coldClient, updatedInstall, false)
+    expect(await read('configs.app.ini')).toMatch(/^204=New add-on$/mu)
+    expect(await read('configs.app.ini')).not.toMatch(/^300=/mu)
 
     catalogEmpty = true
     const emptyCatalog = await generateSteamSettings(
@@ -383,7 +514,7 @@ test('adopts an empty settings directory and rejects unverified or different App
   ini.set('configs.user.ini', '[user::general]\naccount_name=Example\n')
   const options = {
     dataRoot: join(root, 'data'),
-    installedDepotIds: [401],
+    installedDepots: [{ depotId: 401, installedManifestId: '1' }],
     defaults: { ...defaults, ini },
     products: {
       getProductInfo: async (id: number): Promise<ProductInfo> => ({
@@ -409,6 +540,9 @@ test('adopts an empty settings directory and rejects unverified or different App
   try {
     await mkdir(sparseSettings, { recursive: true })
     await writeFile(manual, 'unverified\n')
+    expect(
+      await refreshSteamSettings(appId, output, options, true),
+    ).toBeUndefined()
     await expect(generateSteamSettings(appId, output, options)).rejects.toThrow(
       'Existing files were left untouched',
     )
@@ -419,6 +553,8 @@ test('adopts an empty settings directory and rejects unverified or different App
       await readFile(join(sparseSettings, 'steam_appid.txt'), 'utf8'),
     ).toBe('400\n')
     expect((await readdir(sparseSettings)).sort()).toEqual([
+      '.kalamata-ini.json',
+      '.kalamata-settings-inputs.json',
       'account_avatar.jpg',
       'account_avatar_default.jpg',
       'configs.app.ini',
@@ -441,6 +577,24 @@ test('adopts an empty settings directory and rejects unverified or different App
       'utf8',
     )
     expect(savedIniSection(user, 'user::saves')).toContain('local_save_path=')
+    // Files from before ownership tracking, including manually configured settings,
+    // must keep their saved values while newly introduced fields can be added.
+    await rm(join(sparseSettings, '.kalamata-ini.json'))
+    await writeFile(
+      join(sparseSettings, 'configs.user.ini'),
+      user.replace('account_name=gse_user', 'account_name=Custom'),
+    )
+    ini.set(
+      'configs.user.ini',
+      '[user::general]\naccount_name=Example\n# New setting\nnew_feature=1\n',
+    )
+    await generateSteamSettings(appId, output, options)
+    const refreshedUser = await readFile(
+      join(sparseSettings, 'configs.user.ini'),
+      'utf8',
+    )
+    expect(refreshedUser).toContain('account_name=Custom\n')
+    expect(refreshedUser).toContain('# New setting\nnew_feature=1\n')
     await writeFile(manual, 'custom\n')
     await expect(generateSteamSettings(100, output, options)).rejects.toThrow(
       'Existing files were left untouched',
@@ -541,7 +695,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
     const generate = (output = root) =>
       generateSteamSettings(appId, output, {
         dataRoot: join(root, 'data'),
-        installedDepotIds: [appId + 1],
+        installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
         defaults,
         products,
         session,
@@ -769,7 +923,7 @@ test('generates typed stats, progress, and translations and retains them on sche
   const generate = () =>
     generateSteamSettings(appId, root, {
       dataRoot,
-      installedDepotIds: [appId + 1],
+      installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       defaults,
       products,
       session,
@@ -861,7 +1015,7 @@ test('generates typed stats, progress, and translations and retains them on sche
         products,
         session,
         fetcher,
-        installedDepotIds: [appId + 1],
+        installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       },
     )
     const output = join(steamSettingsDirectory, 'stats.json')
@@ -1003,7 +1157,7 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
   const generate = (source = products, directory = output) =>
     generateSteamSettings(appId, directory, {
       dataRoot,
-      installedDepotIds: [appId + 1],
+      installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       defaults,
       products: source,
       session,
@@ -1124,7 +1278,7 @@ test('regeneration retains bindings on failed refresh and retires only unchanged
   const generate = () =>
     generateSteamSettings(appId, root, {
       dataRoot: join(root, 'data'),
-      installedDepotIds: [appId + 1],
+      installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       defaults,
       products,
       session,

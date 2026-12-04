@@ -28,6 +28,7 @@
     "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "cn": "^0.5.2",
     "drizzle-orm": "^0.45.4",
     "jpeg-js": "0.4.4",
     "markdown-it": "^15.0.3",

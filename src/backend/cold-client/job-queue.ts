@@ -9,7 +9,7 @@ import type {
 
 const titles: Record<ColdClientOperationKind, string> = {
   setup: 'ColdClient setup',
-  'update-core': 'ColdClient core update',
+  'update-core': 'GBE Fork (ColdClient) update',
   remove: 'ColdClient removal',
 }
 
@@ -22,14 +22,7 @@ export class ColdClientJobQueue {
   ) {}
 
   hasPendingForApp(appId: number): boolean {
-    return this.jobs
-      .snapshot()
-      .jobs.some(
-        (job) =>
-          job.kind === 'cold-client' &&
-          job.appId === appId &&
-          (job.status === 'queued' || job.status === 'active'),
-      )
+    return this.jobs.hasPendingForApp(appId, 'cold-client')
   }
 
   onOperationChanged(snapshot: ColdClientOperationSnapshot): void {
@@ -39,10 +32,10 @@ export class ColdClientJobQueue {
     else this.#current.context.progress(snapshot.phase)
   }
 
-  enqueue<T extends object>(
+  enqueue<T extends object | void>(
     kind: ColdClientOperationKind,
     appId: number,
-    run: () => Promise<T>,
+    run: (context: JobContext) => Promise<T>,
   ): Promise<T> {
     // A second review must not inherit an earlier job's result with different choices.
     if (this.hasPendingForApp(appId))
@@ -57,7 +50,7 @@ export class ColdClientJobQueue {
         const cancel = () => this.cancelOperation(appId)
         context.signal.addEventListener('abort', cancel, { once: true })
         try {
-          return await run()
+          return await run(context)
         } finally {
           context.signal.removeEventListener('abort', cancel)
           this.#current = undefined

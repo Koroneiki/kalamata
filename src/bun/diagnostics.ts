@@ -39,6 +39,7 @@ type ErrorDiagnostic =
   | { event: 'cold-client-dependencies.cleanup-failed'; error: Error }
   | { event: 'cold-client-replacement.cleanup-failed'; error: Error }
   | { event: 'cold-client-operation.cleanup-failed'; error: Error }
+  | { event: 'goldberg-refresh.failed'; appId: number; error: Error }
   | {
       event: 'cold-client-operation.failed'
       error: Error
