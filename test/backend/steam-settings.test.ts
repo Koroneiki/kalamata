@@ -16,6 +16,10 @@ import { loadAchievementSettings } from '../../src/backend/steam-settings/achiev
 import { parseControllerVdf } from '../../src/backend/steam-settings/controller-vdf.ts'
 import type { SteamSettingsDefaults } from '../../src/backend/steam-settings/default-output.ts'
 import { generateSteamSettings } from '../../src/backend/steam-settings/generator.ts'
+import {
+  listGoldbergIni,
+  saveGoldbergIni,
+} from '../../src/backend/steam-settings/ini-editor.ts'
 import { savedIniSection } from '../../src/backend/steam-settings/saved-settings.ts'
 import { parseStatsSchema } from '../../src/backend/steam-settings/stats-metadata.ts'
 import { ProductInfoService } from '../../src/backend/steam/product-info-service.ts'
@@ -359,6 +363,33 @@ test('generates published metadata and retains known DLC and inventory data on p
     )
     expect(await read('depots.txt')).toBe('101\n102\n')
 
+    const iniFiles = await listGoldbergIni(coldClient)
+    const userIni = iniFiles.find(({ path }) =>
+      path.endsWith('configs.user.ini'),
+    )!
+    const language = userIni.sections
+      .flatMap(({ fields }) => fields)
+      .find(({ key }) => key === 'language')!
+    await saveGoldbergIni(coldClient, userIni.path, userIni.revision, [
+      { line: language.line, value: 'german' },
+    ])
+    await writeFile(
+      join(steamSettingsDirectory, 'configs.app.ini'),
+      (await read('configs.app.ini')).replace(
+        '203=Store-only add-on',
+        '203=My DLC label',
+      ) + '\n[custom]\n; Keep this comment\ncustom_key=custom=value\n',
+    )
+    apps.set(203, { common: { name: 'Updated Steam name' } })
+    products.clear(203)
+    await generateSteamSettings(100, coldClient, options)
+    await generateSteamSettings(100, coldClient, options)
+    expect(await read('configs.user.ini')).toContain('language=german')
+    expect(await read('configs.app.ini')).toContain('203=My DLC label')
+    expect(await read('configs.app.ini')).toContain(
+      '[custom]\n; Keep this comment\ncustom_key=custom=value\n',
+    )
+
     catalogEmpty = true
     const emptyCatalog = await generateSteamSettings(
       400,
@@ -419,6 +450,7 @@ test('adopts an empty settings directory and rejects unverified or different App
       await readFile(join(sparseSettings, 'steam_appid.txt'), 'utf8'),
     ).toBe('400\n')
     expect((await readdir(sparseSettings)).sort()).toEqual([
+      '.kalamata-ini.json',
       'account_avatar.jpg',
       'account_avatar_default.jpg',
       'configs.app.ini',
@@ -441,6 +473,24 @@ test('adopts an empty settings directory and rejects unverified or different App
       'utf8',
     )
     expect(savedIniSection(user, 'user::saves')).toContain('local_save_path=')
+    // Files from before ownership tracking, including manually configured settings,
+    // must keep their saved values while newly introduced fields can be added.
+    await rm(join(sparseSettings, '.kalamata-ini.json'))
+    await writeFile(
+      join(sparseSettings, 'configs.user.ini'),
+      user.replace('account_name=gse_user', 'account_name=Custom'),
+    )
+    ini.set(
+      'configs.user.ini',
+      '[user::general]\naccount_name=Example\n# New setting\nnew_feature=1\n',
+    )
+    await generateSteamSettings(appId, output, options)
+    const refreshedUser = await readFile(
+      join(sparseSettings, 'configs.user.ini'),
+      'utf8',
+    )
+    expect(refreshedUser).toContain('account_name=Custom\n')
+    expect(refreshedUser).toContain('# New setting\nnew_feature=1\n')
     await writeFile(manual, 'custom\n')
     await expect(generateSteamSettings(100, output, options)).rejects.toThrow(
       'Existing files were left untouched',

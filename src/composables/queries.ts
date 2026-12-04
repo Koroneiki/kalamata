@@ -26,6 +26,8 @@ export const libraryQueryKey = ['library'] as const
 export const settingsQueryKey = ['settings'] as const
 export const hubcapUsageQueryKey = ['hubcap-usage'] as const
 export const applicationUpdateQueryKey = ['application-update'] as const
+export const goldbergIniQueryKey = (appId: number) =>
+  ['goldberg-ini', appId] as const
 export const coldClientDependenciesQueryKey = [
   'cold-client-dependencies',
 ] as const

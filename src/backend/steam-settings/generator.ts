@@ -9,6 +9,7 @@ import {
 import { join, relative, sep } from 'node:path'
 import { z } from 'zod'
 import { steamIdSchema } from '../../types/schemas.ts'
+import { encodeIni } from '../filesystem/ini-encoding.ts'
 import { type Fetcher, networkFetch } from '../shared/network-diagnostics.ts'
 import type { ProductInfoService } from '../steam/product-info-service.ts'
 import type { SteamSession } from '../steam/steam-session.ts'
@@ -38,7 +39,12 @@ import {
 } from './default-output.ts'
 import { loadInventorySettings } from './inventory-metadata.ts'
 import { publishSteamSettings } from './publication.ts'
-import { readSavedSettingsFile } from './saved-settings.ts'
+import {
+  iniOwnershipFile,
+  readIniOwnership,
+  refreshIni,
+} from './refresh-ini.ts'
+import { readSavedIni, readSavedSettingsFile } from './saved-settings.ts'
 import {
   achievementProgress,
   loadStatsSettings,
@@ -103,8 +109,21 @@ async function generateStagedSettings(
     await controllerConfigLines(controller.mapping, existing),
     ...cloudDirectories(metadata.ufs),
   ]
-  for (const [name, content] of configFiles(defaults, sections, language))
-    files.set(name, content)
+  const previous = readIniOwnership(
+    existing && (await readSavedSettingsFile(existing, iniOwnershipFile)),
+  )
+  const owned = new Map<string, string>()
+  for (const [name, content] of configFiles(defaults, sections, language)) {
+    const saved = existing ? await readSavedIni(existing, name) : undefined
+    const refreshed = refreshIni(
+      content,
+      saved?.text,
+      name === 'configs.app.ini' ? previous : undefined,
+      owned,
+    )
+    files.set(name, saved ? encodeIni(refreshed, saved.encoding) : refreshed)
+  }
+  files.set(iniOwnershipFile, `${JSON.stringify(Object.fromEntries(owned))}\n`)
   // Only stage refreshed catalogs; absent ones are kept during publication.
   if (stats.json !== undefined) files.set('stats.json', stats.json)
   if (inventory.json !== undefined) files.set('items.json', inventory.json)
@@ -142,7 +161,7 @@ function appMetadataFiles(
 ) {
   const languages = supportedLanguages(metadata)
   const appBranches = branches(metadata)
-  const files = new Map<string, string>()
+  const files = new Map<string, string | Buffer>()
   if (languages.length)
     files.set('supported_languages.txt', linesFile(languages))
   // GBE reports these depots as installed in this order.
@@ -163,7 +182,7 @@ async function stageSettings(
   existing: string | undefined,
   settings: {
     defaults: SteamSettingsDefaults
-    files: ReadonlyMap<string, string>
+    files: ReadonlyMap<string, string | Buffer>
     actionSets: ReadonlyMap<string, string> | undefined
     defaultItemsJson: string | undefined
     achievements: AchievementFiles | null | undefined
@@ -393,7 +412,7 @@ async function existingSettingsForApp(existing: string, appId: number) {
 async function preserveUnreplacedFiles(
   existing: string,
   next: string,
-  files: ReadonlyMap<string, string>,
+  files: ReadonlyMap<string, string | Buffer>,
   replacedAchievements: string[],
 ) {
   // Keep the previous optional files unless they have been refreshed.

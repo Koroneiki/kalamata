@@ -24,6 +24,11 @@ import {
 } from '../backend/cold-client/dependency-service.ts'
 import { gbeSettingsExamplesPath } from '../backend/cold-client/dependency-schema.ts'
 import { readSteamSettingsDefaults } from '../backend/steam-settings/default-output.ts'
+import {
+  listGoldbergIni,
+  saveGoldbergIni,
+} from '../backend/steam-settings/ini-editor.ts'
+import { recoverSteamSettingsPublication } from '../backend/steam-settings/publication.ts'
 import { ColdClientMutationMutex } from '../backend/cold-client/mutation-mutex.ts'
 import { ColdClientOperationCoordinator } from '../backend/cold-client/operation-coordinator.ts'
 import { ColdClientJobQueue } from '../backend/cold-client/job-queue.ts'
@@ -210,6 +215,47 @@ const steamSettingsGenerations = new Map<
   ReturnType<typeof steam.generateSettings>
 >()
 
+async function withGoldbergIni<T>(
+  appId: number,
+  run: (root: string) => Promise<T>,
+) {
+  if (shutdownStarted) throw new Error('Application is shutting down')
+  const installPath = database.getLibraryEntry(appId)?.installPath
+  if (!installPath) throw new Error('This game has no install directory')
+  return withColdClientOutput(appId, installPath, async (root) => {
+    await recoverSteamSettingsPublication(root)
+    return run(root)
+  })
+}
+
+async function withColdClientOutput<T>(
+  appId: number,
+  installPath: string,
+  run: (root: string) => Promise<T>,
+) {
+  const installRoot = await realpath(installPath)
+  const release = await acquireOutputLock(installRoot, database.dataRoot)
+  try {
+    if (database.getLibraryEntry(appId)?.installPath !== installPath)
+      throw new Error('The game install directory has changed')
+    if (queue.isBusyForApp(appId))
+      throw new Error(
+        'Wait for the game operation to finish before accessing configuration',
+      )
+    if (await coldClientReplacement.hasUnresolvedJournal(installRoot, appId))
+      throw new Error(
+        'Repair the interrupted ColdClient setup before accessing configuration',
+      )
+    const root = join(installRoot, '_ColdClient')
+    const directory = await lstat(root, { throwIfNoEntry: false })
+    if (directory && !directory.isDirectory())
+      throw new Error('The _ColdClient directory is unsafe')
+    return await run(root)
+  } finally {
+    await release()
+  }
+}
+
 async function generateGameSteamSettings(appId: number) {
   if (process.platform !== 'win32') {
     throw new Error(
@@ -233,33 +279,15 @@ async function generateGameSteamSettings(appId: number) {
     )
     return readSteamSettingsDefaults(join(directory, gbeSettingsExamplesPath))
   })
-  const installRoot = await realpath(installPath)
-  const release = await acquireOutputLock(installRoot, database.dataRoot)
-  try {
+  return withColdClientOutput(appId, installPath, (output) => {
     const installedDepotIds = database
       .getInstalls(appId)
       .map(({ depotId }) => depotId)
-    if (
-      database.getLibraryEntry(appId)?.installPath !== installPath ||
-      !installedDepotIds.length
-    )
+    if (!installedDepotIds.length)
       throw new Error(
         'The game installation changed before Steam settings generation',
       )
-    if (queue.isBusyForApp(appId))
-      throw new Error(
-        'Wait for the game operation to finish before generating Steam settings',
-      )
-    if (await coldClientReplacement.hasUnresolvedJournal(installRoot, appId))
-      throw new Error(
-        'Repair the interrupted ColdClient setup before generating Steam settings',
-      )
-
-    const output = join(installRoot, '_ColdClient')
-    const entry = await lstat(output, { throwIfNoEntry: false })
-    if (entry && !entry.isDirectory())
-      throw new Error('The _ColdClient directory is unsafe')
-    return await steam.generateSettings(
+    return steam.generateSettings(
       appId,
       output,
       database.dataRoot,
@@ -267,9 +295,7 @@ async function generateGameSteamSettings(appId: number) {
       getSignedInSteamStats,
       installedDepotIds,
     )
-  } finally {
-    await release()
-  }
+  })
 }
 // Recovery runs before BrowserWindow attaches the RPC transport.
 const systemPlatform: DepotPlatform =
@@ -440,6 +466,14 @@ const rpc = BrowserView.defineRPC<AppRpc>({
         } finally {
           steamSettingsGenerations.delete(appId)
         }
+      },
+      getGoldbergIni({ appId }) {
+        return withGoldbergIni(appId, listGoldbergIni)
+      },
+      saveGoldbergIni({ appId, path, revision, edits }) {
+        return withGoldbergIni(appId, (root) =>
+          saveGoldbergIni(root, path, revision, edits),
+        )
       },
       getColdClientDependencies() {
         return coldClientDependencies.getStatus()

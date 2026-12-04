@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { filenameKey } from './controller-filenames.ts'
 import type { ControllerMapping } from './controller-metadata.ts'
-import { readSavedSettingsFile, savedIniSection } from './saved-settings.ts'
+import { readSavedIni, savedIniSection } from './saved-settings.ts'
 
 const ownershipSchema = z.record(z.string(), z.hash('sha256'))
 
@@ -21,8 +21,8 @@ export async function controllerConfigLines(
 ) {
   if (!mapping && existing) {
     // Keep the prior controller settings together with their bindings on failure.
-    const ini = await readSavedSettingsFile(existing, 'configs.app.ini')
-    const section = savedIniSection(ini ?? '', 'app::controller')
+    const ini = await readSavedIni(existing, 'configs.app.ini')
+    const section = savedIniSection(ini?.text ?? '', 'app::controller')
     if (section) return section
   }
   if (!mapping) return ['[app::controller]']

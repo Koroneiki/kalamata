@@ -7,6 +7,11 @@ import {
 } from './schemas.ts'
 import { AVAILABLE_UPDATE_BATCH_SIZE } from './available-updates.ts'
 import { downloadHistorySchema } from './download-history.ts'
+import {
+  goldbergIniEditSchema,
+  goldbergIniFileSchema,
+  goldbergIniPathSchema,
+} from './goldberg.ts'
 import { steamStatsSignInSchema } from './steam-stats.ts'
 import {
   buildHistorySchema,
@@ -521,6 +526,13 @@ const rpcRequestSchemas = {
   cancelSteamStatsSignIn: emptySchema,
   signOutSteamStats: emptySchema,
   generateSteamSettings: idRequestSchema,
+  getGoldbergIni: idRequestSchema,
+  saveGoldbergIni: strict({
+    appId: steamIdSchema,
+    path: goldbergIniPathSchema,
+    revision: z.hash('sha256'),
+    edits: z.array(goldbergIniEditSchema).min(1),
+  }),
   getColdClientDependencies: emptySchema,
   checkColdClientDependencyUpdates: emptySchema,
   removeColdClientDependency: strict({
@@ -629,6 +641,8 @@ export const rpcResponseSchemas = {
     stats: z.enum(['generated', 'retained', 'unavailable']),
     warnings: z.array(z.string()),
   }),
+  getGoldbergIni: z.array(goldbergIniFileSchema),
+  saveGoldbergIni: goldbergIniFileSchema,
   getColdClientDependencies: coldClientDependencyStatusSchema,
   checkColdClientDependencyUpdates: coldClientDependencyStatusSchema,
   removeColdClientDependency: coldClientDependencyStatusSchema,

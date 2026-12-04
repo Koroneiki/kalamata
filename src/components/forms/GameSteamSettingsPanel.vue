@@ -25,8 +25,8 @@ const statsLabels = {
     <div>
       <h3 class="text-sm font-medium">Steam settings</h3>
       <p class="text-muted-foreground mt-1 text-sm">
-        Updates this game’s configuration in
-        <code>_ColdClient/steam_settings</code>.
+        Generates <code>_ColdClient/steam_settings</code> and keeps your saved
+        INI settings.
       </p>
     </div>
     <p v-if="!gbeInstalled" class="text-muted-foreground text-sm">

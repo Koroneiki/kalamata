@@ -6,7 +6,7 @@ import { parseSteamIds } from '../steam/steam-ids.ts'
 import { StoreBrowseClient } from '../steam/store-browse-client.ts'
 import type { ProductInfo } from '../steam/types.ts'
 import { ufsSchema } from './cloud-directories.ts'
-import { readSavedSettingsFile, savedIniSection } from './saved-settings.ts'
+import { readSavedIni, savedIniSection } from './saved-settings.ts'
 import { steamMetadataTimeoutMs } from './steam-fetch.ts'
 
 const text = z.string().trim().catch('')
@@ -218,9 +218,10 @@ function dlcLabel(name: string) {
 }
 
 async function readSavedDlcNames(existing: string) {
-  const ini = await readSavedSettingsFile(existing, 'configs.app.ini')
+  const ini = await readSavedIni(existing, 'configs.app.ini')
   const names = new Map<number, string>()
-  for (const line of savedIniSection(ini ?? '', 'app::dlcs')?.slice(1) ?? []) {
+  for (const line of savedIniSection(ini?.text ?? '', 'app::dlcs')?.slice(1) ??
+    []) {
     const [key, ...value] = line.split('=')
     if (!key || !value.length) continue
     const id = steamIdStringSchema.safeParse(key.trim())
