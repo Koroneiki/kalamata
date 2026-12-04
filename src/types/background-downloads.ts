@@ -4,6 +4,7 @@ export type BackgroundDownloadKind =
   | 'manifest'
   | 'depot-keys'
   | 'cold-client'
+  | 'steam-settings'
 
 export interface BackgroundDownloadJob {
   id: string

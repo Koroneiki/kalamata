@@ -43,6 +43,7 @@ export async function publishSteamSettings<T>(
   outputParent: string,
   dataRoot: string,
   stageSettings: (next: string, destination: string) => Promise<T>,
+  beforePublish?: () => void,
 ) {
   const parent = resolve(outputParent)
   await mkdir(parent, { recursive: true })
@@ -74,6 +75,7 @@ export async function publishSteamSettings<T>(
     try {
       await mkdir(next)
       const result = await stageSettings(next, destination)
+      beforePublish?.()
       if (await directoryExists(destination))
         await rename(destination, previous)
       await rename(next, destination)

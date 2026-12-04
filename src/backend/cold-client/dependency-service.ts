@@ -379,7 +379,8 @@ export class ColdClientDependencyService {
       return this.#backgroundDownloads.enqueue({
         key: `dependency:${dependencyId}`,
         kind: 'dependency',
-        title: `Dependency ${dependencyId}`,
+        title:
+          dependencyId === 'gbe' ? 'GBE Fork dependency' : 'Dependency 7-Zip',
         source: `GitHub: ${definitions[dependencyId].repository}`,
         run: (job) => this.installDependency(dependencyId, job),
       })

@@ -145,6 +145,46 @@ test('a rejected install does not create the proposed game folder', async () => 
   }
 })
 
+test('a game operation waits for its in-flight Goldberg refresh before reconciling', async () => {
+  const fixture = await setup()
+  const release = deferred<void>()
+  const claimed = deferred<void>()
+  let reconciled = false
+  const queue = new DownloadQueueCoordinator(
+    {
+      getProductInfoWithDlc: async () => products(),
+      reconcileApplication: async (options) => {
+        reconciled = true
+        return successfulReconciliation(options)
+      },
+    },
+    fixture.database,
+    undefined,
+    undefined,
+    (event) => {
+      if (event.event === 'operation.started') claimed.resolve()
+    },
+  )
+  const maintenance = queue.runAppMaintenance(APP_ID, () => release.promise)
+  try {
+    const download = queue.start({
+      appId: APP_ID,
+      installPath: fixture.installPath,
+      depotIds: [DEPOTS[0].depotId],
+    })
+    await claimed.promise
+    expect(reconciled).toBe(false)
+    release.resolve()
+    await download
+    await waitForTerminal(queue)
+    expect(queue.getOperationState().status).toBe('completed')
+  } finally {
+    release.resolve()
+    await maintenance
+    await queue.shutdown()
+  }
+})
+
 test('reports correlated operation lifecycle totals', async () => {
   const fixture = await setup()
   const events: OperationLifecycleEvent[] = []

@@ -177,6 +177,7 @@ export class DownloadQueueCoordinator {
   #pausing = false
   #lastActiveServerUrls: string[] | undefined
   #cancelRequested = false
+  readonly #appMaintenance = new Map<number, Promise<unknown>>()
   readonly #repairRequirements = new Map<number, string>()
   // Keep failures visible on their game page and in Next up after another game starts.
   readonly #failedOperations = new Map<
@@ -236,6 +237,26 @@ export class DownloadQueueCoordinator {
     return this.#repairRequirements.has(appId) || this.hasDownloadForApp(appId)
   }
 
+  async runAppMaintenance<Result>(
+    appId: number,
+    action: () => Promise<Result>,
+  ): Promise<Result | undefined> {
+    if (
+      this.#shuttingDown ||
+      this.isBusyForApp(appId) ||
+      this.#appMaintenance.has(appId)
+    )
+      return
+    // Let other games start normally while a refresh holds this game's output lock.
+    const maintenance = Promise.resolve().then(action)
+    this.#appMaintenance.set(appId, maintenance)
+    try {
+      return await maintenance
+    } finally {
+      this.#appMaintenance.delete(appId)
+    }
+  }
+
   runWhileAppIdle<Result>(
     appId: number,
     action: () => Promise<Result> | Result,
@@ -243,6 +264,8 @@ export class DownloadQueueCoordinator {
     validateId(appId, 'appId')
     return this.serializeAcceptance(async () => {
       this.assertAppAvailable(appId)
+      const maintenance = this.#appMaintenance.get(appId)
+      if (maintenance) await Promise.allSettled([maintenance])
       const result = await action()
       this.#failedOperations.delete(appId)
       this.emitState()
@@ -1190,6 +1213,8 @@ export class DownloadQueueCoordinator {
             kind: item.kind,
             installPath: item.installPath,
           })
+          const maintenance = this.#appMaintenance.get(item.appId)
+          if (maintenance) await Promise.allSettled([maintenance])
           const request = await this.requestForQueueItem(item)
           this.begin(request, true)
           return firstFailure

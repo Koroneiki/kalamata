@@ -42,6 +42,7 @@ import { useCustomManifest } from '@/composables/use-custom-manifest'
 import { useAvailableUpdates } from '@/composables/use-available-updates'
 import { useDepotResourceAcquisition } from '@/composables/use-depot-resource-acquisition'
 import { openInstallDirectory } from '@/api/apps'
+import { refreshGoldberg } from '@/api/steam-settings'
 import {
   removeColdClient as requestRemoveColdClient,
   updateColdClientCore,
@@ -57,6 +58,7 @@ import {
 } from '@/stores/depot-operation-drafts'
 import { useOperationStore } from '@/stores/operation'
 import { useColdClientOperationStore } from '@/stores/cold-client-operation'
+import { useBackgroundDownloadsStore } from '@/stores/background-downloads'
 import type { AppDepot, AppDetails } from '@/types/rpc'
 import { filterDepots } from '@/utils/depots'
 import { publicReviewResources } from '@/utils/depot-operation'
@@ -67,6 +69,7 @@ const route = useRoute()
 const router = useRouter()
 const operation = useOperationStore()
 const coldClientOperation = useColdClientOperationStore()
+const backgroundDownloads = useBackgroundDownloadsStore()
 const availableUpdates = useAvailableUpdates()
 const depotDrafts = useDepotOperationDraftStore()
 const resourceAcquisition = useDepotResourceAcquisition()
@@ -210,6 +213,14 @@ const {
     manifestError.value = message
   },
 })
+
+watch(
+  appId,
+  (id) => {
+    if (id) void refreshGoldberg(id).catch(() => {})
+  },
+  { immediate: true },
+)
 
 watch(
   () => data.value,
@@ -425,6 +436,12 @@ const globalOperationBusy = computed(
 const coldClientMutationBusy = computed(
   () =>
     coldClientOperation.state.status === 'active' ||
+    backgroundDownloads.jobs.some(
+      (job) =>
+        job.kind === 'steam-settings' &&
+        job.appId === appId.value &&
+        job.status === 'active',
+    ) ||
     mutationCache
       .getEntries({ key: coldClientDependencyUpdateMutationKey })
       .some((entry) => entry.asyncStatus.value === 'loading'),

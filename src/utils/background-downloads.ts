@@ -6,6 +6,7 @@ const labels: Record<BackgroundDownloadJob['kind'], string> = {
   manifest: 'Manifest',
   'depot-keys': 'Depot Keys',
   'cold-client': 'ColdClient',
+  'steam-settings': 'Steam settings',
 }
 
 export function backgroundDownloadLabel(job: BackgroundDownloadJob): string {
@@ -14,7 +15,8 @@ export function backgroundDownloadLabel(job: BackgroundDownloadJob): string {
 }
 
 function backgroundDownloadName(job: BackgroundDownloadJob): string {
-  if (job.kind === 'cold-client') return job.title
+  if (job.kind === 'cold-client' || job.kind === 'steam-settings')
+    return job.title
   if (job.kind === 'manifest' && job.itemCount !== undefined)
     return manifestCountLabel(job.itemCount)
   return job.appId === null ? job.title : labels[job.kind]

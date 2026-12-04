@@ -179,19 +179,13 @@ export class ProductInfoService {
   }
 
   async getListedDlcInfo(product: ProductInfo, linkedAppIds: number[]) {
-    const listedDlcAppIds = [
-      ...new Set([...directDlcAppIds(product), ...linkedAppIds]),
-    ]
+    const appIds = listedDlcAppIds(product, linkedAppIds)
     // Settings generation needs published names, independent of store/package grants.
     const failedDlcAppIds: number[] = []
-    const dlcProducts = await this.getDlcProducts(
-      listedDlcAppIds,
-      false,
-      (id) => {
-        failedDlcAppIds.push(id)
-      },
-    )
-    return { listedDlcAppIds, dlcProducts, failedDlcAppIds }
+    const dlcProducts = await this.getDlcProducts(appIds, false, (id) => {
+      failedDlcAppIds.push(id)
+    })
+    return { listedDlcAppIds: appIds, dlcProducts, failedDlcAppIds }
   }
 
   private async fetchBaseBatch(
@@ -565,6 +559,13 @@ function readProductInfo(
   } catch (error) {
     return asError(error)
   }
+}
+
+export function listedDlcAppIds(
+  product: ProductInfo,
+  linkedAppIds: number[],
+): number[] {
+  return [...new Set([...directDlcAppIds(product), ...linkedAppIds])]
 }
 
 function directDlcAppIds(product: ProductInfo): number[] {

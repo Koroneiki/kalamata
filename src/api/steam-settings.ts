@@ -27,6 +27,10 @@ export function generateSteamSettings(appId: number) {
   return request('generateSteamSettings', { appId })
 }
 
+export function refreshGoldberg(appId: number) {
+  return request('refreshGoldberg', { appId })
+}
+
 export function getGoldbergIni(appId: number) {
   return request('getGoldbergIni', { appId })
 }

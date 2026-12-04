@@ -105,6 +105,16 @@ export class BackgroundDownloadCoordinator {
     return { jobs }
   }
 
+  hasPendingForApp(
+    appId: number,
+    kind: BackgroundDownloadJob['kind'],
+  ): boolean {
+    return [...this.#pending.values()].some(
+      ({ definition }) =>
+        definition.appId === appId && definition.kind === kind,
+    )
+  }
+
   enqueue<T extends JobResult>(definition: JobDefinition<T>): Promise<T> {
     return this.enqueueTask(definition)
   }

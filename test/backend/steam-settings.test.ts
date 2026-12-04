@@ -15,7 +15,10 @@ import type { Fetcher } from '../../src/backend/shared/network-diagnostics.ts'
 import { loadAchievementSettings } from '../../src/backend/steam-settings/achievement-metadata.ts'
 import { parseControllerVdf } from '../../src/backend/steam-settings/controller-vdf.ts'
 import type { SteamSettingsDefaults } from '../../src/backend/steam-settings/default-output.ts'
-import { generateSteamSettings } from '../../src/backend/steam-settings/generator.ts'
+import {
+  generateSteamSettings,
+  refreshSteamSettings,
+} from '../../src/backend/steam-settings/generator.ts'
 import {
   listGoldbergIni,
   saveGoldbergIni,
@@ -207,7 +210,10 @@ test('generates published metadata and retains known DLC and inventory data on p
   const coldClient = join(root, '_ColdClient')
   const options = {
     dataRoot: join(root, 'data'),
-    installedDepotIds: [101, 102],
+    installedDepots: [101, 102].map((depotId) => ({
+      depotId,
+      installedManifestId: '1',
+    })),
     defaults,
     products,
     session,
@@ -338,7 +344,10 @@ test('generates published metadata and retains known DLC and inventory data on p
     apps.set(203, { common: {} })
     const partial = await generateSteamSettings(100, coldClient, {
       ...options,
-      installedDepotIds: [102, 101, 301],
+      installedDepots: [102, 101, 301].map((depotId) => ({
+        depotId,
+        installedManifestId: '1',
+      })),
     })
     expect(partial.warnings).toContain(
       'Some Steam DLC metadata was unavailable during generation.',
@@ -424,6 +433,40 @@ test('generates published metadata and retains known DLC and inventory data on p
     expect(await read('configs.app.ini')).toMatch(/^203=My DLC label$/mu)
     expect(await read('configs.app.ini')).not.toMatch(/^300=/mu)
 
+    expect(
+      await refreshSteamSettings(100, coldClient, options, false),
+    ).toBeUndefined()
+    // A DLC can be added to Steam without an installed manifest changing.
+    apps.set(204, { common: { name: 'New add-on' } })
+    apps.set(100, { ...apps.get(100), extended: { listofdlc: '203,204' } })
+    expect(
+      await refreshSteamSettings(100, coldClient, options, false),
+    ).toBeDefined()
+    expect(await read('configs.app.ini')).toMatch(/^204=New add-on$/mu)
+    expect(await read('configs.app.ini')).not.toMatch(/^300=/mu)
+    expect(await read('configs.user.ini')).toContain('language=german')
+    expect(
+      await refreshSteamSettings(100, coldClient, options, false),
+    ).toBeUndefined()
+    expect(
+      await refreshSteamSettings(100, coldClient, options, true),
+    ).toBeDefined()
+
+    const updatedInstall = {
+      ...options,
+      installedDepots: options.installedDepots.map((depot) => ({
+        ...depot,
+        installedManifestId: '2',
+      })),
+    }
+    // A skipped or interrupted update is still detected on a later load.
+    expect(
+      await refreshSteamSettings(100, coldClient, updatedInstall, false),
+    ).toBeDefined()
+    expect(
+      await refreshSteamSettings(100, coldClient, updatedInstall, false),
+    ).toBeUndefined()
+
     catalogEmpty = true
     const emptyCatalog = await generateSteamSettings(
       400,
@@ -448,7 +491,7 @@ test('adopts an empty settings directory and rejects unverified or different App
   ini.set('configs.user.ini', '[user::general]\naccount_name=Example\n')
   const options = {
     dataRoot: join(root, 'data'),
-    installedDepotIds: [401],
+    installedDepots: [{ depotId: 401, installedManifestId: '1' }],
     defaults: { ...defaults, ini },
     products: {
       getProductInfo: async (id: number): Promise<ProductInfo> => ({
@@ -474,6 +517,9 @@ test('adopts an empty settings directory and rejects unverified or different App
   try {
     await mkdir(sparseSettings, { recursive: true })
     await writeFile(manual, 'unverified\n')
+    expect(
+      await refreshSteamSettings(appId, output, options, true),
+    ).toBeUndefined()
     await expect(generateSteamSettings(appId, output, options)).rejects.toThrow(
       'Existing files were left untouched',
     )
@@ -485,6 +531,7 @@ test('adopts an empty settings directory and rejects unverified or different App
     ).toBe('400\n')
     expect((await readdir(sparseSettings)).sort()).toEqual([
       '.kalamata-ini.json',
+      '.kalamata-settings-inputs.json',
       'account_avatar.jpg',
       'account_avatar_default.jpg',
       'configs.app.ini',
@@ -625,7 +672,7 @@ test('refreshes achievements and their icons as a group and keeps previous files
     const generate = (output = root) =>
       generateSteamSettings(appId, output, {
         dataRoot: join(root, 'data'),
-        installedDepotIds: [appId + 1],
+        installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
         defaults,
         products,
         session,
@@ -853,7 +900,7 @@ test('generates typed stats, progress, and translations and retains them on sche
   const generate = () =>
     generateSteamSettings(appId, root, {
       dataRoot,
-      installedDepotIds: [appId + 1],
+      installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       defaults,
       products,
       session,
@@ -945,7 +992,7 @@ test('generates typed stats, progress, and translations and retains them on sche
         products,
         session,
         fetcher,
-        installedDepotIds: [appId + 1],
+        installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       },
     )
     const output = join(steamSettingsDirectory, 'stats.json')
@@ -1087,7 +1134,7 @@ test('recovers interrupted settings before fetching and excludes a concurrent ru
   const generate = (source = products, directory = output) =>
     generateSteamSettings(appId, directory, {
       dataRoot,
-      installedDepotIds: [appId + 1],
+      installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       defaults,
       products: source,
       session,
@@ -1208,7 +1255,7 @@ test('regeneration retains bindings on failed refresh and retires only unchanged
   const generate = () =>
     generateSteamSettings(appId, root, {
       dataRoot: join(root, 'data'),
-      installedDepotIds: [appId + 1],
+      installedDepots: [{ depotId: appId + 1, installedManifestId: '1' }],
       defaults,
       products,
       session,

@@ -321,6 +321,7 @@ export const backgroundDownloadsSnapshotSchema = strict({
         'manifest',
         'depot-keys',
         'cold-client',
+        'steam-settings',
       ]),
       title: z.string(),
       appId: steamIdSchema.nullable(),
@@ -526,6 +527,7 @@ const rpcRequestSchemas = {
   cancelSteamStatsSignIn: emptySchema,
   signOutSteamStats: emptySchema,
   generateSteamSettings: idRequestSchema,
+  refreshGoldberg: idRequestSchema,
   getGoldbergIni: idRequestSchema,
   saveGoldbergIni: strict({
     appId: steamIdSchema,
@@ -641,6 +643,7 @@ export const rpcResponseSchemas = {
     stats: z.enum(['generated', 'retained', 'unavailable']),
     warnings: z.array(z.string()),
   }),
+  refreshGoldberg: z.void(),
   getGoldbergIni: z.array(goldbergIniFileSchema),
   saveGoldbergIni: goldbergIniFileSchema,
   getColdClientDependencies: coldClientDependencyStatusSchema,

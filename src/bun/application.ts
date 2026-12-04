@@ -23,6 +23,7 @@ import {
   automaticCheckIntervalMs,
 } from '../backend/cold-client/dependency-service.ts'
 import { gbeSettingsExamplesPath } from '../backend/cold-client/dependency-schema.ts'
+import { asError } from '../backend/cold-client/error.ts'
 import { readSteamSettingsDefaults } from '../backend/steam-settings/default-output.ts'
 import {
   listGoldbergIni,
@@ -177,6 +178,7 @@ const coldClientDependencies = new ColdClientDependencyService(
     mutex: coldClientMutex,
     backgroundDownloads,
     statusChanged: (status) => {
+      scheduleInstalledCoreUpdates()
       if (rpcReady) rpc.send.coldClientDependenciesChanged(status)
     },
     reportCleanupError: (error) =>
@@ -213,10 +215,11 @@ const coldClient = new ColdClientService(
   },
 )
 let queue: DownloadQueueCoordinator
-const steamSettingsGenerations = new Map<
-  number,
-  ReturnType<typeof steam.generateSettings>
->()
+
+interface SteamSettingsRefresh {
+  reason: 'load' | 'update'
+  jobKey: string
+}
 
 function goldbergInstallPath(appId: number) {
   if (shutdownStarted) throw new Error('Application is shutting down')
@@ -227,12 +230,14 @@ function goldbergInstallPath(appId: number) {
 
 async function getGoldbergConfiguration(appId: number) {
   const installPath = goldbergInstallPath(appId)
+  assertGoldbergGameIdle(appId)
   const installRoot = await realpath(installPath)
   const root = await inspectColdClientOutput(appId, installPath, installRoot)
   // Regular editor refreshes are read-only and must not contend with jobs for the game lock.
   if (!(await hasPendingSteamSettingsPublication(root)))
     return listGoldbergIni(root)
   return withColdClientOutput(appId, installPath, async (output) => {
+    assertGoldbergGameIdle(appId)
     await recoverSteamSettingsPublication(output)
     return listGoldbergIni(output)
   })
@@ -261,10 +266,6 @@ async function inspectColdClientOutput(
 ) {
   if (database.getLibraryEntry(appId)?.installPath !== installPath)
     throw new Error('The game install directory has changed')
-  if (queue.isBusyForApp(appId))
-    throw new Error(
-      'Wait for the game operation to finish before accessing configuration',
-    )
   if (await coldClientReplacement.hasUnresolvedJournal(installRoot, appId))
     throw new Error(
       'Repair the interrupted ColdClient setup before accessing configuration',
@@ -276,19 +277,28 @@ async function inspectColdClientOutput(
   return root
 }
 
-async function generateGameSteamSettings(appId: number) {
+function assertGoldbergGameIdle(appId: number) {
+  if (queue.isBusyForApp(appId))
+    throw new Error(
+      'Wait for the game operation to finish before accessing configuration',
+    )
+}
+
+async function generateGameSteamSettings(
+  appId: number,
+  context: JobContext,
+  refresh?: 'load' | 'update',
+) {
   if (process.platform !== 'win32') {
     throw new Error(
       'Steam settings generation for installed games is available only on Windows',
     )
   }
-  const installPath = database.getLibraryEntry(appId)?.installPath
-  if (!installPath || database.getInstalls(appId).length === 0)
-    throw new Error('Steam settings generation requires an installed game')
-
+  const installPath = goldbergInstallPath(appId)
   // Read the templates before taking the game lock; ColdClient takes the locks in this order.
   const defaults = await coldClientMutex.runExclusive(async () => {
     const active = coldClientDependencies.activeArtifact('gbe')
+    if (!active && refresh) return
     if (!active)
       throw new Error(
         'Download GBE Fork in Settings → ColdClient dependencies first',
@@ -299,11 +309,11 @@ async function generateGameSteamSettings(appId: number) {
     )
     return readSteamSettingsDefaults(join(directory, gbeSettingsExamplesPath))
   })
+  if (!defaults) return
+  context.signal.throwIfAborted()
   return withColdClientOutput(appId, installPath, (output) => {
-    const installedDepotIds = database
-      .getInstalls(appId)
-      .map(({ depotId }) => depotId)
-    if (!installedDepotIds.length)
+    const installedDepots = database.getInstalls(appId)
+    if (!installedDepots.length)
       throw new Error(
         'The game installation changed before Steam settings generation',
       )
@@ -313,8 +323,97 @@ async function generateGameSteamSettings(appId: number) {
       database.dataRoot,
       defaults,
       getSignedInSteamStats,
-      installedDepotIds,
+      installedDepots,
+      context.beginPublish,
+      refresh,
     )
+  })
+}
+
+function enqueueSteamSettings(appId: number, refresh?: SteamSettingsRefresh) {
+  return backgroundDownloads.enqueue({
+    key: `steam-settings:${appId}:${refresh?.jobKey ?? 'manual'}`,
+    kind: 'steam-settings',
+    title: refresh ? 'Steam settings refresh' : 'Steam settings generation',
+    appId,
+    run: async (context) => {
+      const result = await queue.runAppMaintenance(appId, () =>
+        generateGameSteamSettings(appId, context, refresh?.reason),
+      )
+      if (!result && refresh) context.omitCompletion()
+      return result
+    },
+  })
+}
+
+async function refreshColdClientCore(appId: number, gbeAssetId: number) {
+  const installation = database.getColdClientInstallation(appId)
+  if (
+    !installation ||
+    gbeAssetId === installation.gbeAssetId ||
+    coldClientJobs.hasPendingForApp(appId)
+  )
+    return
+
+  await coldClientJobs.enqueue('update-core', appId, async (context) => {
+    const updated = await queue.runAppMaintenance(appId, async () => {
+      const status = await coldClient.getStatus(appId)
+      if (status.status === 'configured' && status.coreUpdateAvailable)
+        return coldClient.updateCore(appId)
+    })
+    if (!updated) context.omitCompletion()
+  })
+}
+
+function gbeForGoldbergRefresh() {
+  if (!shutdownStarted) return coldClientDependencies.activeArtifact('gbe')
+}
+
+function scheduleInstalledCoreUpdates() {
+  const active = gbeForGoldbergRefresh()
+  if (!active) return
+  for (const { appId, hasInstalledDepots } of database.getLibrary()) {
+    if (hasInstalledDepots)
+      void refreshColdClientCore(appId, active.assetId).catch((error) =>
+        reportGoldbergRefreshError(appId, asError(error)),
+      )
+  }
+}
+
+function scheduleGoldbergRefresh(
+  appId: number,
+  refresh: SteamSettingsRefresh = { reason: 'load', jobKey: 'load' },
+) {
+  const active = gbeForGoldbergRefresh()
+  if (!active) return
+  const entry = database.getLibraryEntry(appId)
+  if (!entry?.hasInstalledDepots) return
+  void refreshColdClientCore(appId, active.assetId).catch((error) =>
+    reportGoldbergRefreshError(appId, asError(error)),
+  )
+  void refreshGameSteamSettings(appId, entry.installPath, refresh).catch(
+    (error) => reportGoldbergRefreshError(appId, asError(error)),
+  )
+}
+
+async function refreshGameSteamSettings(
+  appId: number,
+  installPath: string | null,
+  refresh: SteamSettingsRefresh,
+) {
+  if (!installPath) return
+  const root = join(installPath, '_ColdClient')
+  if (!(await lstat(root, { throwIfNoEntry: false }))?.isDirectory()) return
+  if (shutdownStarted) return
+  await enqueueSteamSettings(appId, refresh)
+}
+
+function reportGoldbergRefreshError(appId: number, error: Error) {
+  if (shutdownStarted) return
+  diagnostics.error({
+    event: 'goldberg-refresh.failed',
+    appId,
+    error,
   })
 }
 // Recovery runs before BrowserWindow attaches the RPC transport.
@@ -475,17 +574,15 @@ const rpc = BrowserView.defineRPC<AppRpc>({
       },
       async generateSteamSettings({ appId }) {
         if (shutdownStarted) throw new Error('Application is shutting down')
-        if (steamSettingsGenerations.has(appId))
+        const result = await enqueueSteamSettings(appId)
+        if (!result)
           throw new Error(
-            'Steam settings generation is already running for this game',
+            'Wait for the game operation to finish before generating Steam settings',
           )
-        const generation = generateGameSteamSettings(appId)
-        steamSettingsGenerations.set(appId, generation)
-        try {
-          return await generation
-        } finally {
-          steamSettingsGenerations.delete(appId)
-        }
+        return result
+      },
+      refreshGoldberg({ appId }) {
+        scheduleGoldbergRefresh(appId)
       },
       getGoldbergIni({ appId }) {
         return getGoldbergConfiguration(appId)
@@ -495,6 +592,7 @@ const rpc = BrowserView.defineRPC<AppRpc>({
           appId,
           goldbergInstallPath(appId),
           async (root) => {
+            assertGoldbergGameIdle(appId)
             await recoverSteamSettingsPublication(root)
             return saveGoldbergIni(root, path, revision, edits)
           },
@@ -566,7 +664,7 @@ const rpc = BrowserView.defineRPC<AppRpc>({
           (coldClientOperation.status === 'active' &&
             coldClientOperation.appId === appId) ||
           coldClientJobs.hasPendingForApp(appId) ||
-          steamSettingsGenerations.has(appId)
+          backgroundDownloads.hasPendingForApp(appId, 'steam-settings')
         ) {
           throw new Error(
             'Wait for the job to finish before removing this game',
@@ -642,6 +740,13 @@ queue = new DownloadQueueCoordinator(
   (event) => {
     if (event.event !== 'operation.failed') diagnostics.info(event)
     downloadHistory.recordOperation(event)
+    if (event.event === 'operation.completed')
+      scheduleGoldbergRefresh(
+        event.appId,
+        event.kind === 'repair'
+          ? undefined
+          : { reason: 'update', jobKey: event.operationId },
+      )
   },
 )
 
@@ -669,7 +774,6 @@ function assertApplicationUpdateCanRestart() {
   if (
     queue.getOperationState().status === 'active' ||
     coldClientOperations.getSnapshot().status === 'active' ||
-    steamSettingsGenerations.size > 0 ||
     backgroundDownloads
       .snapshot()
       .jobs.some(
@@ -700,7 +804,6 @@ function shutdownApplicationServices(): Promise<void> {
         steam.shutdownManifestAcquisitions(),
         steam.shutdownDepotKeyAcquisitions(),
         steamStatsAccount.shutdown(),
-        Promise.allSettled(steamSettingsGenerations.values()),
       ])
       const failures = results
         .filter((result) => result.status === 'rejected')
@@ -840,6 +943,7 @@ startup = (async () => {
     queue.markRepairRequired(recoveryFailure.appId, recoveryFailure.installPath)
   await queue.startPending()
   if (coldClientDependenciesReady) {
+    database.getLibrary().forEach(({ appId }) => scheduleGoldbergRefresh(appId))
     void coldClientDependencies.checkForUpdatesOnStartup()
   }
   void applicationUpdate.checkAndStage()
