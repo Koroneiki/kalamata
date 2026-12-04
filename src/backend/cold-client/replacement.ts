@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, realpath, rename, rm } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import {
   type ColdClientInstallation,
@@ -169,9 +170,10 @@ interface ReplaceSetupOptions {
 interface ReplacementServiceOptions {
   acquireLock?: (outputDirectory: string) => Promise<() => Promise<void>>
   reportCleanupError?: (error: Error) => void
+  renameDirectory?: typeof rename
 }
 
-export type ColdClientRecoveryResult =
+type ColdClientRecoveryResult =
   | { status: 'none' }
   | { status: 'recovered'; direction: 'rollback' | 'forward' }
   | { status: 'invalid'; message: string }
@@ -181,6 +183,7 @@ export class ColdClientReplacementService {
     outputDirectory: string,
   ) => Promise<() => Promise<void>>
   readonly #reportCleanupError: (error: Error) => void
+  readonly #renameDirectory: typeof rename
 
   constructor(
     private readonly database: ReplacementDatabase,
@@ -190,6 +193,7 @@ export class ColdClientReplacementService {
       options.acquireLock ??
       ((path) => acquireOutputLock(path, database.dataRoot))
     this.#reportCleanupError = options.reportCleanupError ?? (() => {})
+    this.#renameDirectory = options.renameDirectory ?? rename
   }
 
   async replaceCore(options: ReplaceSetupOptions): Promise<void> {
@@ -310,9 +314,33 @@ export class ColdClientReplacementService {
 
     await this.commitReplacement(journal, options, live, async () => {
       const backup = journalPathInRoot(installRoot, journal.backupRelativePath)
-      if (oldLiveExisted) await rename(live, backup)
-      await rename(stagingDirectory, live)
+      if (oldLiveExisted) await this.moveDirectory(live, backup)
+      await this.moveDirectory(stagingDirectory, live)
     })
+  }
+
+  private async moveDirectory(
+    source: string,
+    destination: string,
+  ): Promise<void> {
+    // Windows can briefly retain file handles after close; back off as in filesystem cleanup.
+    for (let retries = 0; ; retries++) {
+      try {
+        await this.#renameDirectory(source, destination)
+        return
+      } catch (cause) {
+        const code = filesystemErrorCode(cause)
+        if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')
+          throw cause
+        if (retries === 5) {
+          throw new Error(
+            'Could not move the ColdClient folder. Close the game and ColdClient loader, check that the install folder is writable, then retry.',
+            { cause },
+          )
+        }
+        await sleep((retries + 1) * 100)
+      }
+    }
   }
 
   private async commitReplacement(
@@ -454,7 +482,7 @@ export class ColdClientReplacementService {
     const backupExists = await directoryExists(backup)
     if (backupExists) {
       await rm(live, { recursive: true, force: true })
-      await rename(backup, live)
+      await this.moveDirectory(backup, live)
     } else if (!journal.affectedFiles[0]!.existed) {
       await rm(live, { recursive: true, force: true })
     } else {

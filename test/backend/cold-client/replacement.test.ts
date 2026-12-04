@@ -45,6 +45,70 @@ afterEach(async () => {
 })
 
 describe('ColdClient setup replacement', () => {
+  test('completes setup when Windows releases a temporary directory lock', async () => {
+    const fixture = await createFixture()
+    const database = new FakeDatabase(previous)
+    const live = join(fixture.installRoot, '_ColdClient')
+    let locked = true
+    const replacement = new ColdClientReplacementService(database, {
+      renameDirectory: async (source, destination) => {
+        if (source === live && locked) {
+          locked = false
+          throw Object.assign(new Error('Directory is in use'), {
+            code: 'EPERM',
+          })
+        }
+        await rename(source, destination)
+      },
+    })
+
+    await replacement.replaceSetup({
+      installRoot: fixture.installRoot,
+      stagingDirectory: fixture.staging,
+      previousInstallation: previous,
+      targetInstallation: target,
+      validateLive: async () => {},
+    })
+
+    expect(database.current).toEqual(target)
+    expect(await readFile(join(live, 'state.txt'), 'utf8')).toBe('new')
+  })
+
+  test('keeps the existing setup retryable when Windows still refuses to move it', async () => {
+    const fixture = await createFixture()
+    const database = new FakeDatabase(previous)
+    const live = join(fixture.installRoot, '_ColdClient')
+    const cause = Object.assign(new Error('Directory is in use'), {
+      code: 'EPERM',
+    })
+    const replacement = new ColdClientReplacementService(database, {
+      renameDirectory: async (source, destination) => {
+        if (source === live) throw cause
+        await rename(source, destination)
+      },
+    })
+
+    await expect(
+      replacement.replaceSetup({
+        installRoot: fixture.installRoot,
+        stagingDirectory: fixture.staging,
+        previousInstallation: previous,
+        targetInstallation: target,
+        validateLive: async () => {},
+      }),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('Close the game and ColdClient loader'),
+      cause,
+    })
+
+    expect(database.current).toEqual(previous)
+    expect(await readFile(join(live, 'state.txt'), 'utf8')).toBe('old')
+    await expect(
+      replacement.hasUnresolvedJournal(fixture.installRoot, 10),
+    ).resolves.toBe(false)
+    await expect(access(fixture.staging)).rejects.toThrow()
+  })
+
   test('commits the database only after validating the live directory', async () => {
     const fixture = await createFixture()
     const events: string[] = []
