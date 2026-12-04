@@ -82,9 +82,17 @@ watch(
         }"
       >
         <AppSidebar />
-        <SidebarInset class="min-w-0 overflow-y-auto">
+        <SidebarInset class="@container min-w-0">
           <AppHeader />
-          <RouterView />
+          <div
+            class="min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto"
+          >
+            <div
+              class="app-scroll-content flex min-h-full flex-col [--app-page-padding:--spacing(4)] sm:[--app-page-padding:--spacing(8)]"
+            >
+              <RouterView />
+            </div>
+          </div>
         </SidebarInset>
       </SidebarProvider>
     </ChangelogDialog>
@@ -98,3 +106,10 @@ watch(
     <HubcapQuotaDialog />
   </ConfigProvider>
 </template>
+
+<style scoped>
+.app-scroll-content {
+  /* Let the native gutter cover trailing page padding, never page content. */
+  inline-size: min(100cqi, calc(100% + var(--app-page-padding)));
+}
+</style>

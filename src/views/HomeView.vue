@@ -1,6 +1,6 @@
 <template>
   <section
-    class="grid flex-1 place-items-center px-6 py-12"
+    class="grid flex-1 place-items-center px-(--app-page-padding) py-12"
     aria-labelledby="library-title"
   >
     <div class="text-center">

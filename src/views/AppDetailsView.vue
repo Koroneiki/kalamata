@@ -705,7 +705,7 @@ async function browseLocalFiles() {
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-5xl px-4 py-6 sm:px-8 sm:py-10">
+  <div class="mx-auto w-full max-w-5xl px-(--app-page-padding) py-6 sm:py-10">
     <AppDetailsQueryState
       :valid-app-id="validAppId"
       :pending="isPending"

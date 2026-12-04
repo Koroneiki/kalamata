@@ -107,11 +107,6 @@
     @apply border-border outline-ring/50;
   }
 
-  html {
-    /* Reserve scrollbar space; Reka's duplicate compensation is disabled in App.vue. */
-    scrollbar-gutter: stable;
-  }
-
   body {
     @apply bg-background text-foreground;
     caret-color: var(--primary);
