@@ -8,7 +8,7 @@ import DownloadHistorySection from '@/components/shared/DownloadHistorySection.v
 import DownloadIssueRow from '@/components/shared/DownloadIssueRow.vue'
 import PendingOperationRow from '@/components/shared/PendingOperationRow.vue'
 import { useOperationStore } from '@/stores/operation'
-import type { OperationState } from '@/types/rpc'
+import { isCurrentOperation } from '@/utils/operation'
 
 const operation = useOperationStore()
 const removing = reactive(new Set<string>())
@@ -16,7 +16,7 @@ const prioritizing = reactive(new Set<string>())
 const rowErrors = reactive(new Map<string, string>())
 
 const current = computed(() =>
-  isVisibleOperation(operation.state) ? operation.state : null,
+  isCurrentOperation(operation.state) ? operation.state : null,
 )
 const issues = computed(() => {
   const unresolved = new Map(
@@ -30,12 +30,6 @@ const issues = computed(() => {
   )
   return state.status === 'resumable' ? [state, ...rows] : rows
 })
-function isVisibleOperation(
-  state: OperationState,
-): state is Extract<OperationState, { status: 'active' | 'paused' }> {
-  return state.status === 'active' || state.status === 'paused'
-}
-
 async function remove(id: string) {
   removing.add(id)
   rowErrors.delete(id)

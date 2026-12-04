@@ -1,4 +1,16 @@
-import type { OperationKind, OperationPhase } from '../types/rpc.ts'
+import type {
+  ActiveOperationState,
+  OperationKind,
+  OperationPhase,
+  OperationState,
+  PausedOperationState,
+} from '../types/rpc.ts'
+
+export function isCurrentOperation(
+  state: OperationState,
+): state is ActiveOperationState | PausedOperationState {
+  return state.status === 'active' || state.status === 'paused'
+}
 
 export function isPausableOperationPhase(phase: OperationPhase): boolean {
   return ['staging', 'downloading', 'verifying', 'preparing-files'].includes(

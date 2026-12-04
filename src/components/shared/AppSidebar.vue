@@ -17,8 +17,15 @@ import {
   useApplicationUpdateQuery,
   useLibraryQuery,
 } from '@/composables/queries'
+import {
+  mergeOperationProgress,
+  type ProgressOperation,
+} from '@/composables/use-app-operation-display'
 import { useAvailableUpdates } from '@/composables/use-available-updates'
+import { cn } from '@/lib/utils'
 import { useOperationStore } from '@/stores/operation'
+import { bytePercentage } from '@/utils/bytes'
+import { isCurrentOperation } from '@/utils/operation'
 
 import {
   Sidebar,
@@ -58,6 +65,26 @@ const settingsLabel = computed(() =>
 )
 const { candidates } = useAvailableUpdates()
 const operation = useOperationStore()
+const currentGameDownload = computed<ProgressOperation | null>((previous) => {
+  const state = operation.state
+  if (!isCurrentOperation(state) || state.kind === 'repair') return null
+  return previous ? mergeOperationProgress(state, previous) : state
+})
+const downloadPercentage = computed(() => {
+  const state = currentGameDownload.value
+  if (!state || state.operationBytesTotal === '0') return null
+  const percentage = bytePercentage(
+    state.operationBytesCompleted,
+    state.operationBytesTotal,
+  )
+  // Match the Downloads panel: completed byte work can still need installation.
+  return percentage < 100 ? Math.floor(percentage) : null
+})
+const downloadsLabel = computed(() =>
+  downloadPercentage.value === null
+    ? 'Downloads'
+    : `Downloads — ${downloadPercentage.value}%`,
+)
 // Match the Available Updates list, which hides games already in Downloads.
 const gameUpdateIds = computed(
   () =>
@@ -134,15 +161,34 @@ watch(
           <SidebarMenuButton
             as-child
             :is-active="route.name === 'downloads'"
-            tooltip="Downloads"
+            :tooltip="downloadsLabel"
           >
             <RouterLink
+              class="relative"
               :to="{ name: 'downloads' }"
               :aria-current="route.name === 'downloads' ? 'page' : undefined"
+              :aria-label="downloadsLabel"
               @click="setOpenMobile(false)"
             >
-              <Download aria-hidden="true" />
-              <span>Downloads</span>
+              <Download
+                aria-hidden="true"
+                :class="
+                  cn(
+                    downloadPercentage !== null &&
+                      'group-data-[collapsible=icon]:-translate-y-1.5',
+                  )
+                "
+              />
+              <span class="truncate group-data-[collapsible=icon]:hidden">
+                Downloads
+              </span>
+              <span
+                v-if="downloadPercentage !== null"
+                aria-hidden="true"
+                class="text-info ml-auto shrink-0 font-mono text-xs font-medium tabular-nums group-data-[collapsible=icon]:absolute group-data-[collapsible=icon]:inset-x-0 group-data-[collapsible=icon]:bottom-0.5 group-data-[collapsible=icon]:text-center group-data-[collapsible=icon]:text-[0.625rem]/none"
+              >
+                {{ downloadPercentage }}%
+              </span>
             </RouterLink>
           </SidebarMenuButton>
         </SidebarMenuItem>
