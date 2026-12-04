@@ -44,9 +44,11 @@ export class DownloadHistory {
       )
     } catch (cause) {
       // Missing or damaged cosmetic history must not block application startup.
-      if (
-        !(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')
-      )
+      if (!(
+        cause instanceof Error &&
+        'code' in cause &&
+        cause.code === 'ENOENT'
+      ))
         this.reportError(
           cause instanceof Error ? cause : new Error(String(cause)),
         )
