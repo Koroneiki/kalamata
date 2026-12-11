@@ -1,5 +1,42 @@
 # Changelog
 
+## v1.3.0
+
+Release date: 11.12.2026
+
+[compare changes](https://github.com/Koroneiki/kalamata/compare/v1.2.0...v1.3.0)
+
+### 🚀 New
+
+- **library:** Find games by name in Steam when adding them to the library.
+- **steam settings:** Generate per-game Goldberg settings using the installed GBE Fork templates, including DLC, achievements, inventory, controller mappings, and Steam Cloud save paths where available.
+- **steam sign-in:** Optionally sign in to fetch typed game stats, achievement progress rules, and translated achievement text.
+- **goldberg:** Edit per-game INI settings and toggle individual DLCs from game settings.
+
+### ✨ Enhancements
+
+- **goldberg:** Refresh generated settings and managed ColdClient files in the background while preserving custom settings and pending editor changes.
+- **sidebar:** See available game updates and active game download progress next to library entries.
+- **updates:** Use the same review for current and historical builds, and prepare the depot resources needed for a rollback before starting.
+- **downloads:** Reduce disk reads when planning updates and decode downloaded chunks asynchronously.
+
+### 🩹 Fixes
+
+- **installs:** Recover library entries whose game folders disappeared and prevent multiple games from reserving the same installation path.
+- **downloads:** Preserve recovery information across interrupted updates and improve recovery after failures during file replacement.
+- **coldclient:** Handle Unicode game paths and retry directory moves when Windows temporarily locks files.
+- **windows:** Open the desktop window independently of updater setup, show the Kalamata icon in the title bar, and support pinning Kalamata to the taskbar.
+- **library:** Load game icons from the current Steam endpoint and keep the scrollbar inside the page margin.
+
+### 🏡 Chore
+
+- **dependencies:** Upgrade Electrobun to 2.0.8 and update application and development dependencies.
+- **release:** Run the full test suite during release verification, including on the Windows release runner.
+
+### ❤️ Contributors
+
+- Koroneiki <101889814+Koroneiki@users.noreply.github.com>
+
 ## v1.2.0
 
 Release date: 30.11.2026
